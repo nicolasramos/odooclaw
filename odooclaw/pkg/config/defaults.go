@@ -382,6 +382,19 @@ func DefaultConfig() *Config {
 				Enabled: true,
 				Servers: map[string]MCPServerConfig{},
 			},
+			Selection: ToolsSelectionConfig{
+				Mode:     "dynamic",
+				MaxTools: 12,
+				Always: []string{
+					"read_file",
+					"write_file",
+					"list_dir",
+					"edit_file",
+					"append_file",
+					"dev_view",
+					"dev_get_fields",
+				},
+			},
 		},
 		Heartbeat: HeartbeatConfig{
 			Enabled:  true,

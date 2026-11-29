@@ -747,14 +747,32 @@ type MediaCleanupConfig struct {
 }
 
 type ToolsConfig struct {
-	AllowReadPaths  []string           `json:"allow_read_paths"  env:"ODOOCLAW_TOOLS_ALLOW_READ_PATHS"`
-	AllowWritePaths []string           `json:"allow_write_paths" env:"ODOOCLAW_TOOLS_ALLOW_WRITE_PATHS"`
-	Web             WebToolsConfig     `json:"web"`
-	Cron            CronToolsConfig    `json:"cron"`
-	Exec            ExecConfig         `json:"exec"`
-	Skills          SkillsToolsConfig  `json:"skills"`
-	MediaCleanup    MediaCleanupConfig `json:"media_cleanup"`
-	MCP             MCPConfig          `json:"mcp"`
+	AllowReadPaths  []string             `json:"allow_read_paths"  env:"ODOOCLAW_TOOLS_ALLOW_READ_PATHS"`
+	AllowWritePaths []string             `json:"allow_write_paths" env:"ODOOCLAW_TOOLS_ALLOW_WRITE_PATHS"`
+	Web             WebToolsConfig       `json:"web"`
+	Cron            CronToolsConfig      `json:"cron"`
+	Exec            ExecConfig           `json:"exec"`
+	Skills          SkillsToolsConfig    `json:"skills"`
+	MediaCleanup    MediaCleanupConfig   `json:"media_cleanup"`
+	MCP             MCPConfig            `json:"mcp"`
+	Selection       ToolsSelectionConfig `json:"selection"`
+}
+
+// ToolsSelectionConfig controls the per-turn short tool list. The full
+// catalogue is always loaded in the registry; this only decides what is
+// shown to the model on each turn.
+type ToolsSelectionConfig struct {
+	// Mode is "dynamic" (short list per turn, the default) or "all"
+	// (every registered tool, the legacy behaviour).
+	Mode string `json:"mode" env:"ODOOCLAW_TOOLS_SELECTION_MODE"`
+	// MaxTools caps the short list. 0 means the built-in default (12).
+	MaxTools int `json:"max_tools" env:"ODOOCLAW_TOOLS_SELECTION_MAX_TOOLS"`
+	// Always lists tool names that must never be missing from the short
+	// list. find_tools is added automatically when registered.
+	Always []string `json:"always" env:"ODOOCLAW_TOOLS_SELECTION_ALWAYS"`
+	// Areas lists the workspace's active functional areas (accounting,
+	// sales, inventory...). When empty, tools are not filtered by area.
+	Areas []string `json:"areas" env:"ODOOCLAW_TOOLS_SELECTION_AREAS"`
 }
 
 type SkillsToolsConfig struct {

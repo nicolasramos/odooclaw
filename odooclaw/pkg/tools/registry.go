@@ -10,6 +10,7 @@ import (
 
 	"github.com/nicolasramos/odooclaw/pkg/logger"
 	"github.com/nicolasramos/odooclaw/pkg/providers"
+	"github.com/nicolasramos/odooclaw/pkg/tools/selection"
 )
 
 type ToolRegistry struct {
@@ -96,7 +97,11 @@ func (r *ToolRegistry) ExecuteWithContext(
 			map[string]any{
 				"tool": name,
 			})
-		return ErrorResult(fmt.Sprintf("tool %q not found", name)).WithError(fmt.Errorf("tool not found"))
+		message := fmt.Sprintf("tool %q not found", name)
+		if suggestions := selection.SuggestFromNames(name, r.List(), 3); len(suggestions) > 0 {
+			message = fmt.Sprintf("%s. Closest matches: %s", message, strings.Join(suggestions, ", "))
+		}
+		return ErrorResult(message).WithError(fmt.Errorf("tool not found"))
 	}
 
 	// If tool implements MessageContextualTool, provide full message context
