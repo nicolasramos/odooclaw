@@ -1208,6 +1208,9 @@ func (al *AgentLoop) runLLMIteration(
 ) (string, int, error) {
 	iteration := 0
 	var finalContent string
+	// outcomes keeps what the tools of this run really returned, so the final
+	// answer can be checked against actions the engine actually performed.
+	var outcomes []toolOutcome
 
 	for iteration < agent.MaxIterations {
 		iteration++
@@ -1456,6 +1459,10 @@ func (al *AgentLoop) runLLMIteration(
 			// point include the tool results; the caller's copy does not
 			// (append may reallocate the backing array).
 			finalContent = addOdooRecordLinks(messages, finalContent)
+			// Veracity guard: never deliver a claim of work this run did not
+			// perform. Same placement as the link pass, for the same reason:
+			// outcomes were collected while the tools ran.
+			finalContent = al.guardFinalClaims(agent, opts, finalContent, outcomes)
 			logger.InfoCF("agent", "LLM response without tool calls (direct answer)",
 				map[string]any{
 					"agent_id":      agent.ID,
@@ -1604,6 +1611,14 @@ func (al *AgentLoop) runLLMIteration(
 			if contentForLLM == "" && toolResult.Err != nil {
 				contentForLLM = toolResult.Err.Error()
 			}
+
+			// Record the outcome before it becomes context: the claims guard
+			// needs the real name and payload of every dev tool call.
+			outcomes = append(outcomes, toolOutcome{
+				Name:    tc.Name,
+				Content: contentForLLM,
+				IsError: toolResult.IsError,
+			})
 
 			toolResultMsg := providers.Message{
 				Role:       "tool",

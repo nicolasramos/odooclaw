@@ -291,6 +291,9 @@
       ],
       "areas": []
     },
+    "claims": {
+      "guard": true
+    },
     "mcp": {
       "enabled": true,
       "servers": {
