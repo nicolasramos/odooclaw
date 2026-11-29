@@ -14,6 +14,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/routing"
 	"github.com/nicolasramos/odooclaw/pkg/session"
 	"github.com/nicolasramos/odooclaw/pkg/tools"
+	"github.com/nicolasramos/odooclaw/pkg/tools/selection"
 )
 
 // AgentInstance represents a fully configured agent with its own workspace,
@@ -54,6 +55,13 @@ type AgentInstance struct {
 	// ToolMode, when set, overrides the name-based heuristic for how tool
 	// definitions are delivered: "native" (OpenAI tools array) or "text".
 	ToolMode string
+
+	// Tool selection (tools.selection in config). Mode is "dynamic" (short
+	// list per turn, default) or "all" (whole catalogue, legacy).
+	ToolSelectionMode     string
+	ToolSelectionMaxTools int
+	ToolSelectionAlways   []string
+	ToolSelectionAreas    []string
 }
 
 // NewAgentInstance creates an agent instance from config.
@@ -88,6 +96,13 @@ func NewAgentInstance(
 
 	toolsRegistry.Register(tools.NewEditFileTool(workspace, restrict, allowWritePaths))
 	toolsRegistry.Register(tools.NewAppendFileTool(workspace, restrict, allowWritePaths))
+
+	// find_tools searches the whole catalogue and is the escape hatch for the
+	// dynamic short list, so it is only registered when selection is enabled.
+	toolSelection := resolveToolSelection(cfg)
+	if toolSelection.Mode == selection.ModeDynamic {
+		toolsRegistry.Register(tools.NewFindToolsTool(toolsRegistry))
+	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
 	sessionsManager := session.NewSessionManager(sessionsDir)
@@ -271,6 +286,10 @@ func NewAgentInstance(
 		MaxCloudToolsInPrompt: maxCloudToolsInPrompt,
 		MaxTools:              maxTools,
 		ToolMode:              toolMode,
+		ToolSelectionMode:     toolSelection.Mode,
+		ToolSelectionMaxTools: toolSelection.MaxTools,
+		ToolSelectionAlways:   toolSelection.Always,
+		ToolSelectionAreas:    toolSelection.Areas,
 	}
 }
 

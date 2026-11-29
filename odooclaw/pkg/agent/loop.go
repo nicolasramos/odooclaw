@@ -35,6 +35,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/skills"
 	"github.com/nicolasramos/odooclaw/pkg/state"
 	"github.com/nicolasramos/odooclaw/pkg/tools"
+	"github.com/nicolasramos/odooclaw/pkg/tools/selection"
 	"github.com/nicolasramos/odooclaw/pkg/utils"
 )
 
@@ -1220,21 +1221,47 @@ func (al *AgentLoop) runLLMIteration(
 
 		// Build tool definitions
 		providerToolDefs := agent.Tools.ToProviderDefs()
+		catalogueSize := len(providerToolDefs)
 
-		// Tool retrieval: when the tool set exceeds the provider's limit,
-		// select only the top-K most relevant tools for the current user query.
-		// Small local models (fine-tuned on ~5 tools per example) need a very
-		// tight cap. Cloud models (OpenAI, Anthropic) have a hard ceiling of
-		// 128 tools — when OdooClaw exposes 133+ tools, cloud providers reject
-		// the request with "array too long". Use a larger top-N for cloud to
-		// preserve coverage while staying under the provider limit. The cloud
-		// cap is configurable per model (max_cloud_tools_in_prompt).
-		// Local small models are unaffected — their cap stays fixed at 5.
-		isLocal := isLocalSmallModel(agent.Model)
-		maxTools := resolveMaxTools(agent, isLocal)
-		if maxTools > 0 && len(providerToolDefs) > maxTools {
-			query := lastUserMessageText(messages)
-			providerToolDefs = retrieveToolDefs(agent, providerToolDefs, query, maxTools)
+		// Dynamic selection (tools.selection.mode=dynamic, the default):
+		// build the short list for this turn from the message, the recent
+		// tools and the workspace areas. The registry keeps the full
+		// catalogue, so a tool left out of the list can still be called by
+		// name and find_tools can search it.
+		//
+		// mode=all keeps the legacy path below untouched: the whole
+		// catalogue goes to the model, capped only when a per-model
+		// max_tools is configured.
+		if agent.ToolSelectionMode == selection.ModeDynamic {
+			// One telemetry line per turn, not per iteration; the
+			// selection still runs each iteration so tools used mid-turn
+			// pick up the recency bonus.
+			providerToolDefs = applyToolSelection(agent, providerToolDefs, messages, iteration == 1)
+		} else {
+			// Tool retrieval: when the tool set exceeds the provider's limit,
+			// select only the top-K most relevant tools for the current user query.
+			// Small local models (fine-tuned on ~5 tools per example) need a very
+			// tight cap. Cloud models (OpenAI, Anthropic) have a hard ceiling of
+			// 128 tools; when OdooClaw exposes 133+ tools, cloud providers reject
+			// the request with "array too long". Use a larger top-N for cloud to
+			// preserve coverage while staying under the provider limit. The cloud
+			// cap is configurable per model (max_cloud_tools_in_prompt).
+			// Local small models are unaffected; their cap stays fixed at 5.
+			isLocal := isLocalSmallModel(agent.Model)
+			maxTools := resolveMaxTools(agent, isLocal)
+			if maxTools > 0 && len(providerToolDefs) > maxTools {
+				query := lastUserMessageText(messages)
+				providerToolDefs = retrieveToolDefs(agent, providerToolDefs, query, maxTools)
+			}
+			if iteration == 1 {
+				logger.InfoCF("agent", "tool selection", map[string]any{
+					"agent_id":           agent.ID,
+					"mode":               selection.ModeAll,
+					"offered":            len(providerToolDefs),
+					"total":              catalogueSize,
+					"saved_schema_chars": 0,
+				})
+			}
 		}
 
 		// Log LLM request details
