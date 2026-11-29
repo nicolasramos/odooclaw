@@ -7,11 +7,46 @@ OdooClaw's tools configuration is located in the `tools` field of `config.json`.
 ```json
 {
   "tools": {
+    "selection": { ... },
     "web": { ... },
     "mcp": { ... },
     "exec": { ... },
     "cron": { ... },
     "skills": { ... }
+  }
+}
+```
+
+## Tool Selection
+
+The full tool catalogue is always loaded. On every turn the engine builds a
+short list for the model and keeps everything else reachable by name.
+
+| Config      | Type   | Default   | Description                                                        |
+| ----------- | ------ | --------- | ------------------------------------------------------------------ |
+| `mode`      | string | `dynamic` | `dynamic` builds a short list per turn; `all` sends the catalogue.  |
+| `max_tools` | int    | `12`      | Cap on the short list (`0` uses the default).                       |
+| `always`    | array  | core list | Tool names that must never be missing from the short list.          |
+| `areas`     | array  | `[]`      | Active workspace areas; empty means no area filtering.              |
+
+The default `always` list is `read_file`, `write_file`, `list_dir`,
+`edit_file`, `append_file`, `dev_view` and `dev_get_fields`. `find_tools` is
+added automatically: it searches the whole catalogue and returns up to five
+tool schemas. A tool that is not in the short list can still be called by
+name; an unknown name returns the closest catalogue names.
+
+Areas match `accounting`, `sales`, `purchases`, `inventory`, `crm`, `project`,
+`hr` and `helpdesk`. Tools with no recognizable area are never filtered out.
+
+```json
+{
+  "tools": {
+    "selection": {
+      "mode": "dynamic",
+      "max_tools": 12,
+      "always": ["read_file", "write_file", "dev_view"],
+      "areas": []
+    }
   }
 }
 ```
