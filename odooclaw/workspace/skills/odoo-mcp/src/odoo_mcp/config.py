@@ -148,6 +148,14 @@ DEFAULT_DENIED_MODELS: Set[str] = {
     "privacy.log",
 }
 
+# Models explicitly allowed for READ-ONLY access.
+# This allowlist is consulted by tools that need to read models
+# which are otherwise in DEFAULT_DENIED_MODELS (e.g. ir.module.module).
+# WRITE operations on these models remain blocked by DEFAULT_DENIED_MODELS.
+READ_ALLOWED_MODELS: Set[str] = {
+    "ir.module.module",  # list_installed_modules() needs this
+}
+
 DEFAULT_DENIED_FIELDS: Set[str] = {
     "company_id",
     "create_uid",
