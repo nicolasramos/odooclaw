@@ -756,6 +756,20 @@ type ToolsConfig struct {
 	MediaCleanup    MediaCleanupConfig   `json:"media_cleanup"`
 	MCP             MCPConfig            `json:"mcp"`
 	Selection       ToolsSelectionConfig `json:"selection"`
+	Claims          ClaimsGuardConfig    `json:"claims"`
+}
+
+// ClaimsGuardConfig controls the veracity guard on the final answer. The guard
+// replaces (or annotates) an answer that claims a change the run never applied.
+type ClaimsGuardConfig struct {
+	// Guard enables the check. Unset means enabled: a nil value keeps the
+	// product rule on for configs that predate this field.
+	Guard *bool `json:"guard,omitempty" env:"ODOOCLAW_TOOLS_CLAIMS_GUARD"`
+}
+
+// Enabled reports the effective value of the guard.
+func (c ClaimsGuardConfig) Enabled() bool {
+	return c.Guard == nil || *c.Guard
 }
 
 // ToolsSelectionConfig controls the per-turn short tool list. The full

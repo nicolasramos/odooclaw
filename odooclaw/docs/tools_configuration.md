@@ -8,6 +8,7 @@ OdooClaw's tools configuration is located in the `tools` field of `config.json`.
 {
   "tools": {
     "selection": { ... },
+    "claims": { "guard": true },
     "web": { ... },
     "mcp": { ... },
     "exec": { ... },
@@ -47,6 +48,34 @@ Areas match `accounting`, `sales`, `purchases`, `inventory`, `crm`, `project`,
       "always": ["read_file", "write_file", "dev_view"],
       "areas": []
     }
+  }
+}
+```
+
+## Claims Guard
+
+The claims guard checks the final answer against what the tools of the same run
+really did. The bot must never say it created, applied or installed something
+when the engine applied nothing, which is what small local models do after a
+rejected `dev_view` or a draft that never reached `dev_apply_change`.
+
+When the answer claims a change and no `dev_*` tool in the run reports an
+application, the guard replaces the message with a truthful one that uses the
+last tool error as the reason. If the run has no tool error to cite, the
+original answer is kept and a closing note is appended:
+`Nota: no se ha aplicado ningun cambio; el motor rechazo la peticion.`
+
+Answers that claim nothing, answers that say nothing was applied, and runs
+where a change really was applied pass through untouched.
+
+| Config  | Type | Default | Description                                     |
+| ------- | ---- | ------- | ----------------------------------------------- |
+| `guard` | bool | `true`  | Correct answers that claim work the run did not do. |
+
+```json
+{
+  "tools": {
+    "claims": { "guard": true }
   }
 }
 ```
