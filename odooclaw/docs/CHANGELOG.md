@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `dev_view` builds a whole inherited view (list, form or kanban) from parameters: columns with existing or new fields, default order, and the window action and menu entry when asked. It reads the base view, refuses a missing anchor and never asks the model for XML.
 
+### Fixed
+- `dev_view` checks every column without `new` against the model fields and refuses an unknown name with the closest real ones, proposing nothing, instead of leaving a view in `validated` that Odoo cannot render.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

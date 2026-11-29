@@ -22,6 +22,7 @@ func (t *DevViewTool) Name() string { return "dev_view" }
 func (t *DevViewTool) Description() string {
 	return "Build an Odoo view from parameters, without writing XML yourself: model, view_type (list, form or kanban), columns, and optionally order, domain, group_by and a menu entry. " +
 		"Each column is {field, label} or {field, new: {ttype, label, help}}; a new field needs help and is created on the model before the view is proposed. " +
+		"A column without new must be a field the model already has: the tool reads the model fields and refuses an unknown name with the closest real ones, proposing nothing. " +
 		"With menu, or with domain or group_by, it also proposes the window action that opens the model and the menu entry. " +
 		"It reads the base view, refuses a missing anchor, proposes the change and applies it unless apply=false. Use it instead of dev_propose_change for a view."
 }
@@ -113,6 +114,19 @@ func (t *DevViewTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	if viewXMLID != "" {
 		params["view_xmlid"] = viewXMLID
 	}
+	// The model fields come first: a column that names a field the model does
+	// not have would reach the ledger as a valid payload and Odoo would fail
+	// when it renders the view, long after the agent reported success.
+	var fields map[string]any
+	if len(columns) > 0 {
+		fields, err = t.modelFields(ctx, model, viewType)
+		if err != nil {
+			return ErrorResult(err.Error())
+		}
+		if err := devViewCheckColumns(model, columns, fields); err != nil {
+			return ErrorResult(err.Error())
+		}
+	}
 	view, err := t.client.Call(ctx, "/odooclaw_evolution/api/context", params)
 	if err != nil {
 		return ErrorResult(err.Error())
@@ -154,16 +168,13 @@ func (t *DevViewTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	}
 
 	// New fields first: the ledger rejects a view that names a field the model
-	// does not have yet.
+	// does not have yet. The field map read above answers whether it exists.
 	fieldChanges := make([]map[string]any, 0, len(columns))
 	for _, column := range columns {
 		if column.New == nil {
 			continue
 		}
-		exists, err := t.fieldExists(ctx, model, viewType, column.Field)
-		if err != nil {
-			return ErrorResult(err.Error())
-		}
+		_, exists := fields[column.Field]
 		entry := map[string]any{"field": column.Field, "created": !exists}
 		if !exists {
 			label := column.labelText()
@@ -301,20 +312,6 @@ func (t *DevViewTool) propose(ctx context.Context, kind, name, requestText, mode
 	change["status"] = applied["status"]
 	change["applied"] = true
 	return change, nil
-}
-
-// fieldExists asks the fields endpoint whether the model already has the field,
-// so a request that names an existing field only adds a column.
-func (t *DevViewTool) fieldExists(ctx context.Context, model, viewType, field string) (bool, error) {
-	known, err := t.client.Call(ctx, "/odooclaw_evolution/api/fields", map[string]any{
-		"model": model, "view_type": viewType, "filter": field, "limit": 200,
-	})
-	if err != nil {
-		return false, err
-	}
-	fields, _ := known["fields"].(map[string]any)
-	_, ok := fields[field]
-	return ok, nil
 }
 
 func devViewMode(viewType string) string {

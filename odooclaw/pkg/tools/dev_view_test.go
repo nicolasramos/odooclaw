@@ -34,6 +34,36 @@ func (r *devViewRecorder) snapshot() []devViewCall {
 	return append([]devViewCall(nil), r.calls...)
 }
 
+// devFakeField is one field of the fake fields endpoint.
+func devFakeField(ttype, label string) map[string]any {
+	return map[string]any{"type": ttype, "string": label}
+}
+
+// devViewModelFieldSets is the field list the fake fields endpoint returns per
+// model, so a test can name a field the model has and one it does not.
+var devViewModelFieldSets = map[string]map[string]any{
+	"sale.order": {
+		"id":            devFakeField("integer", "ID"),
+		"name":          devFakeField("char", "Order Reference"),
+		"partner_id":    devFakeField("many2one", "Customer"),
+		"date_order":    devFakeField("datetime", "Order Date"),
+		"amount_total":  devFakeField("monetary", "Total"),
+		"qty_available": devFakeField("float", "Available Quantity"),
+		"qty_delivered": devFakeField("float", "Delivered Quantity"),
+		"x_margin":      devFakeField("float", "Margen"),
+	},
+	"crm.lead": {
+		"id":     devFakeField("integer", "ID"),
+		"name":   devFakeField("char", "Lead"),
+		"phone":  devFakeField("char", "Teléfono"),
+		"mobile": devFakeField("char", "Mobile"),
+	},
+	"res.partner": {
+		"id":   devFakeField("integer", "ID"),
+		"name": devFakeField("char", "Name"),
+	},
+}
+
 // newDevViewServer fakes the evolution API: it returns a real arch per view
 // type and records every proposal payload so a test can assert what the tool
 // sent to the ledger.
@@ -79,13 +109,24 @@ func newDevViewServer(t *testing.T) (*DevClient, *devViewRecorder) {
 				},
 			})
 		case "/odooclaw_evolution/api/fields":
-			field, _ := req.Params["filter"].(string)
-			fields := map[string]any{}
-			if field == "x_margin" || field == "" {
-				fields["x_margin"] = map[string]any{"type": "float", "string": "Margen"}
+			// Mirror the endpoint: the fields of the model, filtered by name or
+			// label. dev_view reads this map to check every column.
+			model, _ := req.Params["model"].(string)
+			filter, _ := req.Params["filter"].(string)
+			filter = strings.ToLower(filter)
+			out := map[string]any{}
+			for name, raw := range devViewModelFieldSets[model] {
+				info, _ := raw.(map[string]any)
+				label, _ := info["string"].(string)
+				if filter != "" &&
+					!strings.Contains(strings.ToLower(name), filter) &&
+					!strings.Contains(strings.ToLower(label), filter) {
+					continue
+				}
+				out[name] = info
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"result": map[string]any{"model": req.Params["model"], "fields": fields, "count": len(fields)},
+				"result": map[string]any{"model": model, "fields": out, "count": len(out)},
 			})
 		case "/odooclaw_evolution/api/change":
 			action, _ := req.Params["action"].(string)
@@ -418,5 +459,141 @@ func TestDevViewRefusesABogusDomain(t *testing.T) {
 	})
 	if !res.IsError || !strings.Contains(res.ForLLM, "domain must be") {
 		t.Fatalf("expected a domain error, got %#v", res)
+	}
+}
+
+// A column that is not new must be a field the model already has. The ledger
+// accepts a view arch with any field name, so without this check the change
+// lands in validated and Odoo only fails when it renders the view.
+func TestDevViewRefusesAColumnTheModelDoesNotHave(t *testing.T) {
+	client, recorder := newDevViewServer(t)
+	res := NewDevViewTool(client).Execute(context.Background(), map[string]any{
+		"model":     "sale.order",
+		"view_type": "list",
+		"columns": []any{
+			map[string]any{"field": "name"},
+			map[string]any{"field": "qty_available_today"},
+			map[string]any{"field": "scheduled_date"},
+		},
+	})
+	if !res.IsError {
+		t.Fatalf("an unknown column must be refused: %s", res.ForLLM)
+	}
+	for _, want := range []string{
+		"dev_view refused the request and proposed nothing",
+		"column qty_available_today does not exist on sale.order",
+		"did you mean qty_available",
+		"column scheduled_date does not exist on sale.order",
+		"call dev_get_fields",
+	} {
+		if !strings.Contains(res.ForLLM, want) {
+			t.Fatalf("error missing %q:\n%s", want, res.ForLLM)
+		}
+	}
+	if proposals := devViewProposals(recorder); len(proposals) != 0 {
+		t.Fatalf("a refused request must not reach the proposer: %+v", proposals)
+	}
+}
+
+func TestDevViewAcceptsAColumnTheModelHas(t *testing.T) {
+	client, recorder := newDevViewServer(t)
+	res := NewDevViewTool(client).Execute(context.Background(), map[string]any{
+		"model":     "sale.order",
+		"view_type": "list",
+		"columns": []any{
+			map[string]any{"field": "partner_id"},
+			map[string]any{"field": "date_order"},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	var out devViewResult
+	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
+		t.Fatalf("result is not JSON: %v", err)
+	}
+	if len(out.FieldChanges) != 0 || !out.Applied {
+		t.Fatalf("existing fields must only add columns: %+v", out)
+	}
+	if proposals := devViewProposals(recorder); len(proposals) != 1 {
+		t.Fatalf("only the view change must be proposed, got %d", len(proposals))
+	}
+}
+
+func TestDevViewAcceptsANewColumnWithHelp(t *testing.T) {
+	client, recorder := newDevViewServer(t)
+	res := NewDevViewTool(client).Execute(context.Background(), map[string]any{
+		"model":     "sale.order",
+		"view_type": "list",
+		"columns": []any{
+			map[string]any{"field": "x_weekly_target", "new": map[string]any{
+				"ttype": "float", "label": "Objetivo semanal", "help": "Objetivo de ventas de la semana",
+			}},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	var out devViewResult
+	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
+		t.Fatalf("result is not JSON: %v", err)
+	}
+	if len(out.FieldChanges) != 1 || out.FieldChanges[0]["created"] != true {
+		t.Fatalf("a new column must create the field: %+v", out.FieldChanges)
+	}
+	proposals := devViewProposals(recorder)
+	if len(proposals) != 2 {
+		t.Fatalf("expected the field change and the view change, got %d", len(proposals))
+	}
+	payload, _ := proposals[0]["payload"].(map[string]any)
+	if payload["name"] != "x_weekly_target" || payload["help"] != "Objetivo de ventas de la semana" {
+		t.Fatalf("the field change must carry the help: %+v", payload)
+	}
+}
+
+// Every column is checked against one field read, not one call per column: a
+// view with ten columns must not cost ten round trips.
+func TestDevViewReadsTheModelFieldsOnce(t *testing.T) {
+	client, recorder := newDevViewServer(t)
+	res := NewDevViewTool(client).Execute(context.Background(), map[string]any{
+		"model":     "sale.order",
+		"view_type": "list",
+		"columns": []any{
+			map[string]any{"field": "name"},
+			map[string]any{"field": "partner_id"},
+			map[string]any{"field": "x_new_column", "new": map[string]any{"ttype": "char", "help": "Nota interna"}},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	reads := 0
+	for _, call := range recorder.snapshot() {
+		if call.Path == "/odooclaw_evolution/api/fields" {
+			reads++
+			if filter, _ := call.Params["filter"].(string); filter != "" {
+				t.Fatalf("the field read must ask for the whole model, got filter %q", filter)
+			}
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("expected one field read for the model, got %d", reads)
+	}
+}
+
+func TestDevViewFieldSuggestionsRankRealFields(t *testing.T) {
+	fields := devViewModelFieldSets["sale.order"]
+	suggestions := devViewFieldSuggestions("qty_availabel", fields)
+	if len(suggestions) == 0 || suggestions[0] != "qty_available" {
+		t.Fatalf("a typo must suggest the real field first: %+v", suggestions)
+	}
+	capped := devViewFieldSuggestions("order", map[string]any{
+		"order_a": devFakeField("char", "A"),
+		"order_b": devFakeField("char", "B"),
+		"order_c": devFakeField("char", "C"),
+		"order_d": devFakeField("char", "D"),
+	})
+	if len(capped) != devViewSuggestionLimit {
+		t.Fatalf("expected at most %d suggestions, got %+v", devViewSuggestionLimit, capped)
 	}
 }
