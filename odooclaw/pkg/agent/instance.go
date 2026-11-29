@@ -124,6 +124,7 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewDevInspectViewTool(devClient))
 		toolsRegistry.Register(tools.NewDevAddFieldToViewTool(devClient))
 		toolsRegistry.Register(tools.NewDevSetViewFieldVisibilityTool(devClient))
+		toolsRegistry.Register(tools.NewDevViewTool(devClient))
 		toolsRegistry.Register(tools.NewDevProposeChangeTool(devClient))
 		toolsRegistry.Register(tools.NewDevApplyChangeTool(devClient))
 		toolsRegistry.Register(tools.NewDevDiffTool(devClient))
