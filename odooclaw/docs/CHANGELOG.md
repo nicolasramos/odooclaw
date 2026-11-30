@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.1] - 2026-11-30
+
+### Added
+
+- `dev_view`: generic inherited view builder (model, view type, columns, domain, order, group_by, menu). The model never writes XML.
+- Per-turn tool selection: short list (12 by default) with a fixed core, scored by the message, plus `find_tools` over the full catalog. `tools.selection.mode` (`dynamic` default, `all` as escape) and per-turn telemetry.
+
+### Fixed
+
+- `dev_view` refuses columns the model does not have, with closest-name suggestions, before proposing anything.
+- View applies are atomic: the arch is validated against the model (including x2many subviews) and created views are removed if the apply fails.
+- Final answers that claim a change was applied are corrected when the run applied nothing, quoting the last tool error.
+- Inherited `position` markers are validated against the view's model, not the comodel.
+
 ## [Unreleased]
 
 ### Added
