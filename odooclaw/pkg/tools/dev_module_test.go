@@ -50,10 +50,17 @@ func (r *devModuleRecorder) proposals() []map[string]any {
 }
 
 // newDevModuleServer fakes the evolution API for the generic builders: the
-// fields endpoint answers with the same model field sets dev_view uses, and the
-// change endpoint records every proposal and refuses a module payload without
-// files, like the ledger does.
+// fields endpoint answers with the same model field sets dev_view uses, the
+// records endpoint answers a row count, and the change endpoint records every
+// proposal and refuses a module payload without files, like the ledger does.
 func newDevModuleServer(t *testing.T) (*DevClient, *devModuleRecorder) {
+	t.Helper()
+	return newDevModuleServerRows(t, 2)
+}
+
+// newDevModuleServerRows is newDevModuleServer with the count the records
+// endpoint reports, so a test can prove the import verifies what it created.
+func newDevModuleServerRows(t *testing.T, rows int) (*DevClient, *devModuleRecorder) {
 	t.Helper()
 	recorder := &devModuleRecorder{}
 	nextID := 20
@@ -79,6 +86,10 @@ func newDevModuleServer(t *testing.T) (*DevClient, *devModuleRecorder) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": map[string]any{"model": model, "fields": out, "count": len(out)},
+			})
+		case "/odooclaw_evolution/api/records":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{"model": req.Params["model"], "count": rows},
 			})
 		case "/odooclaw_evolution/api/change":
 			action, _ := req.Params["action"].(string)

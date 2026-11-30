@@ -91,6 +91,36 @@ func TestDevAutomationBuildsAMessageAutomation(t *testing.T) {
 	)
 }
 
+func TestDevAutomationInfersWriteFromWatchFields(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevAutomationTool(client).Execute(context.Background(), map[string]any{
+		"model":        "sale.order",
+		"name":         "Avisar del estado",
+		"watch_fields": []any{"name"},
+		"action": map[string]any{
+			"message": map[string]any{"body": "Cambio de estado"},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("watch_fields without trigger must be accepted: %s", res.ForLLM)
+	}
+	var out devAutomationPayload
+	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
+		t.Fatalf("result is not JSON: %v", err)
+	}
+	if out.Trigger != "write" {
+		t.Fatalf("watch_fields imply trigger=write: %+v", out)
+	}
+	python := devSingleModuleProposal(t, recorder, "sale.order")["models/oc_automation.py"]
+	devAssertContains(t, python, "automation python",
+		"def write(self, vals):",
+		"if not any(name in vals for name in self._oc_avisar_del_estado_watch_fields):",
+	)
+	if strings.Contains(python, "def create(") {
+		t.Fatalf("a write automation must not override create:\n%s", python)
+	}
+}
+
 func TestDevAutomationBuildsAnActivityAutomation(t *testing.T) {
 	client, recorder := newDevModuleServer(t)
 	res := NewDevAutomationTool(client).Execute(context.Background(), map[string]any{
@@ -171,10 +201,11 @@ func TestDevAutomationValidatesParameters(t *testing.T) {
 			want: "trigger must be create or write",
 		},
 		{
-			name: "watch fields on create",
+			name: "watch fields with an explicit create trigger",
 			args: map[string]any{
 				"model":        "sale.order",
 				"name":         "Avisar",
+				"trigger":      "create",
 				"watch_fields": []any{"name"},
 				"action":       map[string]any{"message": map[string]any{"body": "Hola"}},
 			},
