@@ -803,7 +803,7 @@ type ToolsSelectionConfig struct {
 	// Mode is "dynamic" (short list per turn, the default) or "all"
 	// (every registered tool, the legacy behaviour).
 	Mode string `json:"mode" env:"ODOOCLAW_TOOLS_SELECTION_MODE"`
-	// MaxTools caps the short list. 0 means the built-in default (12).
+	// MaxTools caps the short list. 0 means the built-in default (14).
 	MaxTools int `json:"max_tools" env:"ODOOCLAW_TOOLS_SELECTION_MAX_TOOLS"`
 	// Always lists tool names that must never be missing from the short
 	// list. find_tools is added automatically when registered.

@@ -11,6 +11,7 @@ package selection
 
 import (
 	"encoding/json"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -19,7 +20,10 @@ import (
 )
 
 // DefaultMaxTools is the size of the short list when Config.MaxTools is 0.
-const DefaultMaxTools = 12
+// The core takes five slots, so fourteen leaves nine for the ranked
+// candidates: enough for the four generic dev_* builders to fit beside the
+// tools the message names directly.
+const DefaultMaxTools = 14
 
 // FindToolsName is the meta-tool that searches the whole catalogue. It is
 // always part of the short list, regardless of configuration.
@@ -31,17 +35,16 @@ const ModeAll = "all"
 // ModeDynamic enables the per-turn short list.
 const ModeDynamic = "dynamic"
 
-// DefaultAlways is the fixed core used when Config.Always is empty: the basic
-// file tools plus the dev_view builder and its field reader. find_tools is
-// added on top by Select itself.
+// DefaultAlways is the fixed core used when Config.Always is empty: the
+// dev_view builder, its field reader, the generic Odoo read and write tools and
+// find_tools. The plain file tools are no longer pinned: a message that wants
+// them ranks them in. find_tools is added on top by Select itself, so the core
+// costs five slots of the short list.
 var DefaultAlways = []string{
-	"read_file",
-	"write_file",
-	"list_dir",
-	"edit_file",
-	"append_file",
 	"dev_view",
 	"dev_get_fields",
+	"odoo_search_read",
+	"odoo_write",
 }
 
 // Tool is one catalogue entry as the selector sees it.
@@ -168,13 +171,18 @@ func Select(message string, all []Tool, cfg Config) ([]Tool, Stats) {
 		always = DefaultAlways
 	}
 	for _, raw := range coreNames(always) {
-		if t, ok := lookup(all, raw); ok {
+		if t, ok := lookupCore(all, raw); ok {
 			addCore(t)
 		}
 	}
 
 	candidates := filterByArea(all, cfg.Areas)
-	tokens := tokenize(message)
+	// Clean before scoring: the Odoo channel prepends a record header and
+	// keeps mention markup in the body, and those words would otherwise
+	// rank unrelated MCP tools above the dev_* builders.
+	text := cleanMessage(message)
+	tokens := tokenize(text)
+	boosts := intentBoosts(text)
 	recent := recentSet(cfg.Recent)
 
 	if len(tokens) == 0 {
@@ -193,7 +201,7 @@ func Select(message string, all []Tool, cfg Config) ([]Tool, Stats) {
 			if seen[t.Name] {
 				continue
 			}
-			ranked = append(ranked, scored{tool: t, score: Score(tokens, t, recent[t.Name])})
+			ranked = append(ranked, scored{tool: t, score: Score(tokens, t, recent[t.Name]) + boosts[t.Name]})
 		}
 		sort.SliceStable(ranked, func(i, j int) bool {
 			if ranked[i].score != ranked[j].score {
@@ -212,27 +220,35 @@ func Select(message string, all []Tool, cfg Config) ([]Tool, Stats) {
 	return picked, stats
 }
 
-// Score rates one tool against already-tokenized message words. Name matches
-// weigh three times a description match; a recently used tool gets a flat
-// bonus so follow-up turns keep the tool they were using.
+// Score rates one tool against already-tokenized message words. A message that
+// spells the whole tool name, with or without separators, weighs more than one
+// that only matches a part of it; name matches weigh three times a description
+// match; a recently used tool gets a flat bonus so follow-up turns keep the
+// tool they were using.
 func Score(tokens []string, tool Tool, recent bool) int {
 	if len(tokens) == 0 {
 		return 0
 	}
-	name := " " + strings.Join(tokenize(tool.Name), " ") + " "
-	// Keep the raw name too: "odoo_create_invoice" tokenizes to
-	// "odoo create invoice", but the exact identifier should win.
-	rawName := strings.ToLower(tool.Name)
+	// Tokenizing the name drops the same noise words as the message, so
+	// "odoo_find_pending_invoices" is indexed as "find pending invoice":
+	// the parts the user would actually write.
+	parts := tokenize(tool.Name)
+	name := " " + strings.Join(parts, " ") + " "
+	compactName := collapse(strings.Join(parts, ""))
 	desc := strings.Join(tokenize(tool.Description), " ")
 
 	score := 0
+	if compactName != "" && namesTool(tokens, compactName, len(parts)) {
+		// Full name match: "dev_report", "dev report" and "devreport" all
+		// land here, and none of them should be beaten by a tool that only
+		// shares one word.
+		score += 12
+	}
 	for _, tok := range tokens {
 		switch {
-		case rawName == tok:
-			score += 8
 		case strings.Contains(name, " "+tok+" "):
 			score += 3
-		case len(tok) >= 4 && strings.Contains(rawName, tok):
+		case len(tok) >= 4 && strings.Contains(compactName, tok):
 			score += 2
 		}
 		if strings.Contains(desc, tok) {
@@ -245,6 +261,26 @@ func Score(tokens []string, tool Tool, recent bool) int {
 	return score
 }
 
+// namesTool reports whether the message tokens spell compactName, either as one
+// token ("devreport") or as consecutive parts ("dev report"). The message is
+// tokenized by the same rules as the tool name, so both sides compare in the
+// same normalized form.
+func namesTool(tokens []string, compactName string, parts int) bool {
+	if parts <= 0 {
+		return false
+	}
+	for i := range tokens {
+		var b strings.Builder
+		for j := i; j < len(tokens) && j < i+parts; j++ {
+			b.WriteString(tokens[j])
+			if b.String() == compactName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Search ranks the catalogue against a free-text query and returns up to
 // limit tools. It backs the find_tools meta-tool, so it never returns the
 // meta-tool itself and never filters by area: an explicit search is the
@@ -253,7 +289,7 @@ func Search(query string, all []Tool, limit int) []Tool {
 	if limit <= 0 {
 		limit = 5
 	}
-	tokens := tokenize(query)
+	tokens := tokenize(cleanMessage(query))
 	if len(tokens) == 0 {
 		return nil
 	}
@@ -445,6 +481,119 @@ func lookup(all []Tool, name string) (Tool, bool) {
 	return Tool{}, false
 }
 
+// lookupCore resolves a core tool name against the live catalogue. MCP tools
+// arrive prefixed ("mcp_odoo-mcp_odoo_search_read"), so a bare core name such as
+// "odoo_search_read" has to match the registered name that ends with it,
+// otherwise the core silently shrinks.
+func lookupCore(all []Tool, name string) (Tool, bool) {
+	if t, ok := lookup(all, name); ok {
+		return t, true
+	}
+	suffix := "_" + name
+	for _, t := range all {
+		if strings.HasSuffix(strings.ToLower(t.Name), suffix) {
+			return t, true
+		}
+	}
+	return Tool{}, false
+}
+
+// Transport noise the Odoo channel adds in front of the user text and around
+// mentions. None of it carries intent, and all of it matches tool
+// descriptions, so it is removed before ranking.
+var (
+	// "[Odoo Context: sale.order ID=21]" record header.
+	odooContextBlock = regexp.MustCompile(`(?i)\[odoo context:[^\]]*\]`)
+	// Any HTML tag, mention anchors included: <a href="#" data-oe-model="res.partner" data-oe-id="5">.
+	htmlTag = regexp.MustCompile(`<[^>]*>`)
+	// Stray Odoo editor attributes when the tag itself was already stripped.
+	oeAttributes = regexp.MustCompile(`(?i)data-oe-[a-z0-9_-]+="[^"]*"`)
+	// HTML entities: &nbsp;, &#39;.
+	htmlEntity = regexp.MustCompile(`&(?:[a-z]+|#\d+);`)
+)
+
+// cleanMessage strips the channel noise from a message before it is tokenized.
+// The words the user wrote survive; the header, the markup and the attributes
+// do not.
+func cleanMessage(s string) string {
+	if s == "" {
+		return s
+	}
+	s = odooContextBlock.ReplaceAllString(s, " ")
+	s = htmlTag.ReplaceAllString(s, " ")
+	s = oeAttributes.ReplaceAllString(s, " ")
+	s = htmlEntity.ReplaceAllString(s, " ")
+	return s
+}
+
+// intentBoosts maps the wording of a Spanish request to the generic dev_*
+// builder it asks for. A builder whose name the message never says would
+// otherwise rank below every MCP tool that shares a description word with it.
+// Points are added on top of Score, so an explicit tool name still wins.
+func intentBoosts(text string) map[string]int {
+	words := wordSet(text)
+	boosts := make(map[string]int, 6)
+	add := func(points int, names ...string) {
+		for _, name := range names {
+			if points > boosts[name] {
+				boosts[name] = points
+			}
+		}
+	}
+	// "informe", "informe pdf", "listado": a printable report.
+	if hasAny(words, "informe", "listado", "reporte", "pdf") {
+		add(9, "dev_report")
+	}
+	// "permisos", "acceso", "grupo": model access rights.
+	if hasAny(words, "permiso", "acceso", "grupo") {
+		add(9, "dev_acl")
+	}
+	// "importar", "csv", "carga": a CSV data load.
+	if hasAny(words, "importar", "importacion", "csv", "carga") {
+		add(9, "dev_import")
+	}
+	// A trigger ("cuando se confirme", "avisa") is an automation even when
+	// the user never says automation. A bare "cuando" is weak on its own.
+	if hasAny(words, "confirme", "confirma", "confirmar", "avisa", "avisar", "aviso", "automatiza", "automatizacion", "automatico") {
+		add(9, "dev_automation")
+	}
+	if hasAny(words, "cuando") {
+		add(3, "dev_automation")
+	}
+	// Views: columns, filters, menus.
+	if hasAny(words, "vista", "columna", "filtro", "menu") {
+		add(5, "dev_view")
+	}
+	if hasAny(words, "campo") {
+		add(5, "dev_add_field_to_view")
+	}
+	return boosts
+}
+
+// wordSet is the plain word set of a message, deaccented, lowercased and
+// singularized, with no stopword filtering: intent detection needs words such
+// as "cuando" that ranking deliberately ignores.
+func wordSet(s string) map[string]bool {
+	out := make(map[string]bool)
+	fields := strings.FieldsFunc(deaccent(strings.ToLower(s)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, f := range fields {
+		out[f] = true
+		out[singular(f)] = true
+	}
+	return out
+}
+
+func hasAny(words map[string]bool, any ...string) bool {
+	for _, w := range any {
+		if words[w] {
+			return true
+		}
+	}
+	return false
+}
+
 func recentSet(recent []string) map[string]bool {
 	out := make(map[string]bool, len(recent))
 	for _, name := range recent {
@@ -576,11 +725,26 @@ var synonyms = map[string][]string{
 	"borrar":       {"delete"},
 	"eliminar":     {"delete"},
 	"leer":         {"read"},
+	"lee":          {"read"},
+	"leo":          {"read"},
 	"ver":          {"view", "read"},
-	"vista":        {"view"},
-	"vistas":       {"view"},
-	"campo":        {"field", "fields"},
-	"campos":       {"field", "fields"},
+	// File wording: with the file tools out of the fixed core, a file task
+	// has to reach them through the words the user writes.
+	"archivo":    {"file"},
+	"fichero":    {"file"},
+	"directorio": {"dir", "directory"},
+	"carpeta":    {"dir", "directory"},
+	"escribe":    {"write"},
+	"escribir":   {"write"},
+	"guardar":    {"write", "save"},
+	"cambia":     {"update", "write"},
+	"cambiar":    {"update", "write"},
+	"edita":      {"edit"},
+	"editar":     {"edit"},
+	"vista":      {"view"},
+	"vistas":     {"view"},
+	"campo":      {"field", "fields"},
+	"campos":     {"field", "fields"},
 	// The dev_* builders: a Spanish request must reach dev_report,
 	// dev_automation, dev_acl and dev_import by the word the user actually
 	// writes, not only by the English name of the tool.
@@ -671,4 +835,8 @@ var stopwords = map[string]bool{
 	"se": true, "si": true, "sin": true, "sobre": true, "su": true, "sus": true,
 	"te": true, "tu": true, "tus": true, "un": true, "una": true, "uno": true,
 	"y": true, "ya": true, "yo": true,
+	// Transport noise: the Odoo channel header and the mention markup carry
+	// these words, and every Odoo tool description carries "Odoo model", so
+	// keeping them would rank tools on channel noise instead of intent.
+	"odoo": true, "href": true, "data": true, "oe": true, "model": true, "id": true,
 }

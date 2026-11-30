@@ -31,8 +31,9 @@ func resolveToolSelection(cfg *config.Config) config.ToolsSelectionConfig {
 		sel.MaxTools = selection.DefaultMaxTools
 	}
 	if len(sel.Always) == 0 {
-		// Fixed core: basic file tools, dev_view and its field reader.
-		// find_tools is added by the selector itself.
+		// Fixed core: dev_view, its field reader and the generic Odoo
+		// read/write pair. find_tools is added by the selector itself, so
+		// the core costs five slots.
 		sel.Always = append([]string(nil), selection.DefaultAlways...)
 	}
 	return sel

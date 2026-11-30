@@ -246,10 +246,10 @@ func TestDefaultConfig_ToolSelection(t *testing.T) {
 	if cfg.Tools.Selection.Mode != "dynamic" {
 		t.Fatalf("selection mode = %q, want dynamic", cfg.Tools.Selection.Mode)
 	}
-	if cfg.Tools.Selection.MaxTools != 12 {
-		t.Fatalf("selection max_tools = %d, want 12", cfg.Tools.Selection.MaxTools)
+	if cfg.Tools.Selection.MaxTools != 14 {
+		t.Fatalf("selection max_tools = %d, want 14", cfg.Tools.Selection.MaxTools)
 	}
-	want := []string{"read_file", "write_file", "list_dir", "edit_file", "append_file", "dev_view", "dev_get_fields"}
+	want := []string{"dev_view", "dev_get_fields", "odoo_search_read", "odoo_write"}
 	if strings.Join(cfg.Tools.Selection.Always, ",") != strings.Join(want, ",") {
 		t.Fatalf("selection always = %v, want %v", cfg.Tools.Selection.Always, want)
 	}
