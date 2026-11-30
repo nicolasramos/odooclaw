@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Generated modules are proposed with the payload key the ledger reads, so every module builder can be applied.
+- `dev_acl` resolves the group against `ir.model.data` before proposing, and names the groups that do exist when the xmlid does not.
+- `dev_import` verifies the rows after the apply, and accepts escaped line breaks in a CSV that arrives from chat.
+- The Odoo module exposes `/odooclaw_evolution/api/records` (search and count by domain), which is what lets `dev_acl` and `dev_import` check against Odoo instead of trusting the report.
 
 ## [1.2.1] - 2026-11-30
 
