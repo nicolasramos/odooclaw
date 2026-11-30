@@ -27,6 +27,7 @@ type ContextBuilder struct {
 	browser             browserContextResolver
 	contextWindowTokens int    // max estimated tokens to keep from history (0 = unlimited)
 	toolResultMaxChars  int    // max chars per tool result content (0 = unlimited)
+	maxHistoryMessages  int    // max messages kept from history, system prompt excluded (0 = default, <0 = unlimited)
 	model               string // agent model name, used to gate a minimal system prompt for local small models
 	toolMode            string // "native" | "text" | "" — pins the decision above the name heuristic
 
@@ -79,7 +80,15 @@ func NewContextBuilder(workspace string, contextWindowTokens, toolResultMaxChars
 		browser:             browsercopilot.NewClientFromEnv(),
 		contextWindowTokens: contextWindowTokens,
 		toolResultMaxChars:  toolResultMaxChars,
+		maxHistoryMessages:  defaultMaxHistoryMessages,
 	}
+}
+
+// SetMaxHistoryMessages caps how many history messages reach the model per
+// request. Zero keeps defaultMaxHistoryMessages; a negative value disables the
+// cap.
+func (cb *ContextBuilder) SetMaxHistoryMessages(max int) {
+	cb.maxHistoryMessages = max
 }
 
 // Knowledge exposes the persistent knowledge store attached to this
@@ -811,6 +820,11 @@ func (cb *ContextBuilder) BuildMessages(
 		})
 
 	history = sanitizeHistoryForProvider(history)
+	// Cap the number of messages first: a long chatter thread is what blows the
+	// context window, and dropping whole old turns is cheaper and safer than
+	// shrinking every result. Masking and the token window then work on what
+	// survives.
+	history = trimHistory(history, cb.maxHistoryMessages)
 	// Apply tool result masking first: tool outputs are the #1 cause of context
 	// overflow (60-80% of tokens). Mask before sliding window so token estimates
 	// reflect the actual payload size.
@@ -870,6 +884,86 @@ func maskToolResults(history []providers.Message, maxChars int) []providers.Mess
 		}
 	}
 	return result
+}
+
+// defaultMaxHistoryMessages is the history cap used when the configuration
+// leaves tools.history.max_messages unset.
+const defaultMaxHistoryMessages = 40
+
+// trimmedToolResult replaces the content of an old tool result once the
+// history was cut. The model still sees that the tool ran and produced
+// something, so the turn keeps its shape without paying for the payload.
+const trimmedToolResult = "tool result trimmed"
+
+// recentToolResultsKept is how many of the most recent tool results survive a
+// trim intact: the ones the current turn is still reasoning about.
+const recentToolResultsKept = 2
+
+// trimHistory keeps at most max history messages, oldest turns dropped first.
+// A leading system message is always kept (BuildMessages sends its own, but a
+// caller may hand a system prompt in through history). The cut never lands
+// inside a tool_call/tool_result pair: a tool result whose assistant turn was
+// dropped is dropped too, so the provider never sees an orphan.
+//
+// Once the history was cut, tool results older than the last
+// recentToolResultsKept are replaced by trimmedToolResult.
+func trimHistory(history []providers.Message, max int) []providers.Message {
+	if max < 0 || len(history) == 0 {
+		return history
+	}
+	if max == 0 {
+		max = defaultMaxHistoryMessages
+	}
+	lead := 0
+	for lead < len(history) && history[lead].Role == "system" {
+		lead++
+	}
+	if len(history)-lead <= max {
+		return history
+	}
+	cut := len(history) - max
+	// Advance past tool results whose assistant tool-call turn was dropped:
+	// half a pair breaks the providers that validate it.
+	for cut < len(history) && history[cut].ToolCallID != "" {
+		cut++
+	}
+	if cut >= len(history) {
+		// Nothing safe is left; keep the last user turn so the model still
+		// has the request it must answer.
+		for i := len(history) - 1; i >= lead; i-- {
+			if history[i].Role == "user" {
+				kept := make([]providers.Message, 0, lead+1)
+				kept = append(kept, history[:lead]...)
+				kept = append(kept, history[i])
+				return kept
+			}
+		}
+		return history[:lead]
+	}
+	trimmed := make([]providers.Message, 0, lead+len(history)-cut)
+	trimmed = append(trimmed, history[:lead]...)
+	trimmed = append(trimmed, history[cut:]...)
+	trimOldToolResults(trimmed, lead, recentToolResultsKept)
+	return trimmed
+}
+
+// trimOldToolResults replaces the content of every tool result except the last
+// keep with trimmedToolResult. It only touches the slice it is given, which
+// trimHistory built, so the caller's history is never mutated.
+func trimOldToolResults(messages []providers.Message, from, keep int) {
+	seen := 0
+	for i := len(messages) - 1; i >= from; i-- {
+		if messages[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen <= keep {
+			continue
+		}
+		if messages[i].Content != trimmedToolResult {
+			messages[i].Content = trimmedToolResult
+		}
+	}
 }
 
 // charsPerToken is a rough heuristic (1 token ~= 4 chars for Latin scripts).
