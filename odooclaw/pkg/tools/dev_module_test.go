@@ -49,10 +49,46 @@ func (r *devModuleRecorder) proposals() []map[string]any {
 	return out
 }
 
+// devKnownGroups are the group xmlids the faked ir.model.data answers, so a
+// test can tell a real group from an invented one.
+var devKnownGroups = map[string]bool{
+	"base.group_user":                true,
+	"base.group_system":              true,
+	"base.group_portal":              true,
+	"sales_team.group_sale_salesman": true,
+	"stock.group_stock_user":         true,
+	"account.group_account_invoice":  true,
+	"project.group_project_user":     true,
+	"hr.group_hr_user":               true,
+}
+
+// devRecordsGroupExists reads the module and name of an ir.model.data search
+// domain and reports whether the fake instance knows that group.
+func devRecordsGroupExists(domain any) bool {
+	clauses, _ := domain.([]any)
+	module, name := "", ""
+	for _, raw := range clauses {
+		clause, _ := raw.([]any)
+		if len(clause) != 3 {
+			continue
+		}
+		field, _ := clause[0].(string)
+		value, _ := clause[2].(string)
+		switch field {
+		case "module":
+			module = value
+		case "name":
+			name = value
+		}
+	}
+	return devKnownGroups[module+"."+name]
+}
+
 // newDevModuleServer fakes the evolution API for the generic builders: the
 // fields endpoint answers with the same model field sets dev_view uses, the
-// records endpoint answers a row count, and the change endpoint records every
-// proposal and refuses a module payload without files, like the ledger does.
+// records endpoint answers a row count or an ir.model.data search, and the
+// change endpoint records every proposal and refuses a module payload without
+// files, like the ledger does.
 func newDevModuleServer(t *testing.T) (*DevClient, *devModuleRecorder) {
 	t.Helper()
 	return newDevModuleServerRows(t, 2)
@@ -88,6 +124,16 @@ func newDevModuleServerRows(t *testing.T, rows int) (*DevClient, *devModuleRecor
 				"result": map[string]any{"model": model, "fields": out, "count": len(out)},
 			})
 		case "/odooclaw_evolution/api/records":
+			if action, _ := req.Params["action"].(string); action == "search" {
+				count := 0
+				if devRecordsGroupExists(req.Params["domain"]) {
+					count = 1
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"result": map[string]any{"model": req.Params["model"], "count": count, "records": []any{}},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": map[string]any{"model": req.Params["model"], "count": rows},
 			})

@@ -21,7 +21,7 @@ func (t *DevACLTool) Name() string { return "dev_acl" }
 func (t *DevACLTool) Description() string {
 	return "Give a group access to an Odoo model from parameters, without writing XML: model, group xmlid (default base.group_user), the read/write/create/delete booleans and an optional record rule {name, domain, groups}. " +
 		"It generates the module oc_acl_<slug> with security/oc_acl.xml: the ir.model.access row for the group and, when asked, the ir.rule with its domain and groups. " +
-		"The model must exist: the tool reads its fields and refuses an unknown model before proposing anything. The group must be a full xmlid; Odoo resolves the reference when the module is installed. The module depends on the module that owns the model. " +
+		"The model must exist: the tool reads its fields and refuses an unknown model before proposing anything. The group must be a full xmlid that exists in Odoo: the tool resolves it against ir.model.data and, when the xmlid is not there, refuses it and lists real groups. The module depends on the module that owns the model. " +
 		"Use it instead of dev_propose_change for permissions."
 }
 
@@ -65,6 +65,20 @@ type devACLRule struct {
 
 // devXMLIDPattern is the shape of an Odoo external id.
 var devXMLIDPattern = regexp.MustCompile(`^[a-z0-9_]+\.[a-z0-9_]+$`)
+
+// devACLSuggestedGroups are the groups that cover the usual requests. They are
+// listed when the xmlid the model used does not exist, so the retry names a
+// real group instead of inventing another one.
+var devACLSuggestedGroups = []string{
+	"base.group_user",
+	"base.group_system",
+	"base.group_portal",
+	"sales_team.group_sale_salesman",
+	"stock.group_stock_user",
+	"account.group_account_invoice",
+	"project.group_project_user",
+	"hr.group_hr_user",
+}
 
 func (t *DevACLTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	const toolName = "dev_acl"
@@ -116,6 +130,13 @@ func (t *DevACLTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 	// ir.model by search, and an empty search would leave model_id unset and
 	// fail the install.
 	if _, err := devReadModelFields(ctx, t.client, model, toolName); err != nil {
+		return ErrorResult(err.Error())
+	}
+
+	// The group is refused here for the same reason: ref resolves at install
+	// time, so an xmlid that is not in ir.model.data only breaks the install
+	// with a ParseError after the ledger accepted the module.
+	if err := devACLRequireGroups(ctx, t.client, group, rule, toolName); err != nil {
 		return ErrorResult(err.Error())
 	}
 
@@ -222,4 +243,83 @@ func devPyBool(value bool) string {
 		return "True"
 	}
 	return "False"
+}
+
+// devACLRequireGroups refuses an xmlid that ir.model.data does not map to a
+// res.groups record, for the access group and for every rule group. The
+// suggestion list is the retry the model needs: inventing base.group_internal_users
+// passed the pattern check and only failed when the module was installed.
+func devACLRequireGroups(ctx context.Context, client *DevClient, group string, rule *devACLRule, toolName string) error {
+	checked := map[string]bool{group: true}
+	groups := []string{group}
+	if rule != nil {
+		for _, ref := range rule.Groups {
+			if !checked[ref] {
+				checked[ref] = true
+				groups = append(groups, ref)
+			}
+		}
+	}
+	for _, ref := range groups {
+		exists, err := devACLGroupExists(ctx, client, ref)
+		if err != nil {
+			return fmt.Errorf(
+				"%s could not resolve group %q against Odoo: %v. Nothing was proposed; retry, or pass one of: %s",
+				toolName, ref, err, strings.Join(devACLSuggestedGroups, ", "))
+		}
+		if !exists {
+			return fmt.Errorf(
+				"group %q does not exist in Odoo: no ir.model.data record maps that xmlid to a res.groups. Use one of: %s",
+				ref, strings.Join(devACLSuggestedGroups, ", "))
+		}
+	}
+	return nil
+}
+
+// devACLGroupExists asks ir.model.data whether the xmlid is a real group.
+// A group xmlid resolves the reference when the module is installed, so only
+// Odoo can answer this before the ledger accepts the proposal.
+func devACLGroupExists(ctx context.Context, client *DevClient, xmlid string) (bool, error) {
+	module, name, found := strings.Cut(xmlid, ".")
+	if !found {
+		return false, nil
+	}
+	result, err := client.Call(ctx, "/odooclaw_evolution/api/records", map[string]any{
+		"action": "search",
+		"model":  "ir.model.data",
+		"domain": []any{
+			[]any{"module", "=", module},
+			[]any{"name", "=", name},
+			[]any{"model", "=", "res.groups"},
+		},
+		"fields": []string{"module", "name", "model"},
+		"limit":  1,
+	})
+	if err != nil {
+		return false, err
+	}
+	count, ok := devRecordsMatchCount(result)
+	if !ok {
+		return false, fmt.Errorf("the records endpoint returned no match count")
+	}
+	return count > 0, nil
+}
+
+// devRecordsMatchCount reads the number of matching records from a records
+// answer: the count field, or the length of the list the endpoint returned.
+func devRecordsMatchCount(result map[string]any) (int, bool) {
+	switch count := result["count"].(type) {
+	case float64:
+		return int(count), true
+	case int:
+		return count, true
+	case int64:
+		return int(count), true
+	}
+	for _, key := range []string{"records", "ids", "data"} {
+		if list, ok := result[key].([]any); ok {
+			return len(list), true
+		}
+	}
+	return 0, false
 }
