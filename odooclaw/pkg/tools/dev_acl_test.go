@@ -102,6 +102,64 @@ func TestDevACLRefusesABadGroup(t *testing.T) {
 	devAssertNoCalls(t, recorder)
 }
 
+// An invented xmlid matches the pattern, so only ir.model.data can refuse it.
+// Without this check the ledger accepts the module and the install dies with a
+// ParseError on security/oc_acl.xml.
+func TestDevACLRefusesAGroupThatDoesNotExist(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevACLTool(client).Execute(context.Background(), map[string]any{
+		"model": "res.partner",
+		"group": "base.group_internal_users",
+	})
+	if !res.IsError {
+		t.Fatalf("a group that does not exist must be refused: %s", res.ForLLM)
+	}
+	devAssertContains(t, res.ForLLM, "unknown group",
+		`group "base.group_internal_users" does not exist in Odoo`,
+		"base.group_user",
+		"base.group_system",
+		"base.group_portal",
+		"sales_team.group_sale_salesman",
+		"stock.group_stock_user",
+		"account.group_account_invoice",
+		"project.group_project_user",
+		"hr.group_hr_user",
+	)
+	devAssertNoProposal(t, recorder)
+}
+
+func TestDevACLAcceptsAGroupThatExists(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevACLTool(client).Execute(context.Background(), map[string]any{
+		"model": "sale.order",
+		"group": "sales_team.group_sale_salesman",
+	})
+	if res.IsError {
+		t.Fatalf("a real group must be accepted: %s", res.ForLLM)
+	}
+	files := devSingleModuleProposal(t, recorder, "sale.order")
+	devAssertContains(t, files["security/oc_acl.xml"], "acl xml",
+		`<field name="group_id" ref="sales_team.group_sale_salesman"/>`,
+	)
+}
+
+func TestDevACLRefusesARuleGroupThatDoesNotExist(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevACLTool(client).Execute(context.Background(), map[string]any{
+		"model": "sale.order",
+		"group": "base.group_user",
+		"rule": map[string]any{
+			"name":   "Solo los mios",
+			"domain": "[('user_id','=',user.id)]",
+			"groups": []any{"base.group_manager"},
+		},
+	})
+	if !res.IsError || !strings.Contains(res.ForLLM, `group "base.group_manager" does not exist`) {
+		t.Fatalf("a rule group that does not exist must be refused: %s", res.ForLLM)
+	}
+	devAssertNoProposal(t, recorder)
+}
+
 func TestDevACLValidatesParameters(t *testing.T) {
 	cases := []struct {
 		name string
