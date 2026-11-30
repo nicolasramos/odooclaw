@@ -112,21 +112,27 @@ closest real names and nothing is proposed.
 - `dev_acl` - permissions and a record rule for one group. Parameters: `model`,
   `group` (xmlid, default `base.group_user`), `read`, `write`, `create`,
   `delete`, `rule {name, domain, groups}`. It refuses a model that does not
-  exist and a group that is not a full xmlid, and an access row with no
-  permission. The module `oc_acl_<slug>` carries `security/oc_acl.xml` with the
-  `ir.model.access` record and, when asked, the `ir.rule` whose groups default
-  to the access group. Odoo resolves the group reference at install.
+  exist, a group that is not a full xmlid, a group Odoo cannot resolve (it
+  checks `ir.model.data` and lists real groups such as `base.group_user` or
+  `base.group_system`), and an access row with no permission. The module
+  `oc_acl_<slug>` carries `security/oc_acl.xml` with the `ir.model.access`
+  record and, when asked, the `ir.rule` whose groups default to the access
+  group.
 - `dev_import` - load a CSV through a module. Parameters: `model`, `csv` (the
   file content as text), `mapping {column: field}`, `mode` (`create`, `update`
   or `upsert`), `key_field` (required by `update` and `upsert`, and it must be
   mapped), `depends`, `apply`. It refuses a mapped field the model does not
   have, a column that is not in the CSV header, a ragged CSV and a CSV without
-  data rows. The module `oc_import_<slug>` carries `data/import.csv`,
-  `models/oc_import.py` and a `post_init_hook` that reads the file on install,
-  maps each column to its field, creates or updates the records and writes the
-  counts to the log. `update` finds each record by `key_field` and never creates
-  one, so running it again does not duplicate records. The CSV is read by the
-  hook, never loaded as data records.
+  data rows. Escaped line breaks in the CSV are normalised before parsing. The
+  module `oc_import_<model>_<hash8>` carries `models/oc_import.py` with the rows
+  embedded as a Python literal, so it needs no data file, no `csv` import and
+  no `open()`, plus a `post_init_hook` that creates or updates the records on
+  install. Different rows produce a different module name, so a second import
+  to the same model runs its hook again; identical rows reuse the same module.
+  After applying it counts the records by the import keys and returns
+  `rows_found`; zero rows is an error, never a success. `update` finds each
+  record by `key_field` and never creates one, so running it again does not
+  duplicate records.
 
 ## Changing a sale order line (quantity, price, discount)
 
