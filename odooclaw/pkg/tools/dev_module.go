@@ -335,7 +335,7 @@ func devMissingFieldMessage(model, field string, fields map[string]any) string {
 }
 
 // devProposeModule proposes one generated module to the evolution ledger and
-// applies it when asked. The payload is {name, files}: the ledger owns writing
+// applies it when asked. The payload is {module, files}: the ledger owns writing
 // the files, installing the module and recording the change.
 func devProposeModule(ctx context.Context, client *DevClient, tool, model, title string, module *devModule, apply bool) (map[string]any, error) {
 	if !devModuleNamePattern.MatchString(module.Name) {
@@ -353,8 +353,8 @@ func devProposeModule(ctx context.Context, client *DevClient, tool, model, title
 		"target_model":  model,
 		"target_module": "",
 		"payload": map[string]any{
-			"name":  module.Name,
-			"files": module.Files,
+			"module": module.Name,
+			"files":  module.Files,
 		},
 	})
 	if err != nil {

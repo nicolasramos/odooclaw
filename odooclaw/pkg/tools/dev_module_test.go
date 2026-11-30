@@ -86,14 +86,14 @@ func newDevModuleServer(t *testing.T) (*DevClient, *devModuleRecorder) {
 				kind, _ := req.Params["kind"].(string)
 				payload, _ := req.Params["payload"].(map[string]any)
 				if kind == "module" {
-					name, _ := payload["name"].(string)
+					name, _ := payload["module"].(string)
 					files, _ := payload["files"].(map[string]any)
 					if name == "" || len(files) == 0 {
 						_ = json.NewEncoder(w).Encode(map[string]any{
 							"result": map[string]any{
 								"id": 19, "reference": "EVO-0019", "status": "draft",
 								"validation_error": "invalid_payload",
-								"message":          "Module payload requires name and files.",
+								"message":          "Module payload requires module and files.",
 							},
 						})
 						return
@@ -150,7 +150,7 @@ func devModuleNameOf(t *testing.T, proposal map[string]any) string {
 	if !ok {
 		t.Fatalf("proposal has no payload: %+v", proposal)
 	}
-	name, _ := payload["name"].(string)
+	name, _ := payload["module"].(string)
 	return name
 }
 
