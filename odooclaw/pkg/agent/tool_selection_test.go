@@ -37,8 +37,8 @@ func TestResolveToolSelectionDefaults(t *testing.T) {
 	if sel.Mode != selection.ModeDynamic {
 		t.Fatalf("mode = %q, want dynamic", sel.Mode)
 	}
-	if sel.MaxTools != 12 {
-		t.Fatalf("max_tools = %d, want 12", sel.MaxTools)
+	if sel.MaxTools != 14 {
+		t.Fatalf("max_tools = %d, want 14", sel.MaxTools)
 	}
 	if len(sel.Always) == 0 {
 		t.Fatal("always must default to the fixed core")
@@ -90,7 +90,7 @@ func TestApplyToolSelectionCapsAndKeepsCore(t *testing.T) {
 	for _, d := range picked {
 		got[d.Function.Name] = true
 	}
-	for _, name := range []string{"read_file", "write_file", "dev_view", selection.FindToolsName} {
+	for _, name := range []string{"dev_view", "dev_get_fields", selection.FindToolsName} {
 		if !got[name] {
 			t.Fatalf("core tool %q missing from %v", name, got)
 		}

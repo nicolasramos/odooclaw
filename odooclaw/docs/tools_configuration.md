@@ -26,15 +26,24 @@ short list for the model and keeps everything else reachable by name.
 | Config      | Type   | Default   | Description                                                        |
 | ----------- | ------ | --------- | ------------------------------------------------------------------ |
 | `mode`      | string | `dynamic` | `dynamic` builds a short list per turn; `all` sends the catalogue.  |
-| `max_tools` | int    | `12`      | Cap on the short list (`0` uses the default).                       |
+| `max_tools` | int    | `14`      | Cap on the short list (`0` uses the default).                       |
 | `always`    | array  | core list | Tool names that must never be missing from the short list.          |
 | `areas`     | array  | `[]`      | Active workspace areas; empty means no area filtering.              |
 
-The default `always` list is `read_file`, `write_file`, `list_dir`,
-`edit_file`, `append_file`, `dev_view` and `dev_get_fields`. `find_tools` is
-added automatically: it searches the whole catalogue and returns up to five
-tool schemas. A tool that is not in the short list can still be called by
-name; an unknown name returns the closest catalogue names.
+The default `always` list is `dev_view`, `dev_get_fields`, `odoo_search_read`
+and `odoo_write`. `find_tools` is added automatically, so the core takes five
+of the fourteen slots and nine are left for the ranked candidates. `find_tools`
+searches the whole catalogue and returns up to five tool schemas. A tool that
+is not in the short list can still be called by name; an unknown name returns
+the closest catalogue names.
+
+Ranking strips the channel noise before it scores: the `[Odoo Context: ...]`
+record header, HTML tags and `data-oe-*` attributes from mention markup, and
+the words `odoo`, `model`, `id`, `data`, `href` and `oe`. A tool name matches
+whole (`dev_report`, `dev report`, `devreport`) with more weight than a single
+part, and Spanish intent wording routes the generic builders: a report asks for
+`dev_report`, permissions for `dev_acl`, a CSV load for `dev_import` and a
+trigger ("cuando se confirme", "avisa") for `dev_automation`.
 
 Areas match `accounting`, `sales`, `purchases`, `inventory`, `crm`, `project`,
 `hr` and `helpdesk`. Tools with no recognizable area are never filtered out.
@@ -44,8 +53,8 @@ Areas match `accounting`, `sales`, `purchases`, `inventory`, `crm`, `project`,
   "tools": {
     "selection": {
       "mode": "dynamic",
-      "max_tools": 12,
-      "always": ["read_file", "write_file", "dev_view"],
+      "max_tools": 14,
+      "always": ["dev_view", "dev_get_fields", "odoo_search_read", "odoo_write"],
       "areas": []
     }
   }

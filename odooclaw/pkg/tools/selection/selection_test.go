@@ -170,7 +170,7 @@ func TestSelectAreaFilter(t *testing.T) {
 	if !contains(picked, "odoo_create_invoice") {
 		t.Fatalf("tool from the active area was dropped: %v", namesOf(picked))
 	}
-	if !contains(picked, "read_file") {
+	if !contains(picked, "dev_view") {
 		t.Fatalf("area filter must not drop area-less core tools: %v", namesOf(picked))
 	}
 }

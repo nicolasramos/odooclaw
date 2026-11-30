@@ -384,15 +384,12 @@ func DefaultConfig() *Config {
 			},
 			Selection: ToolsSelectionConfig{
 				Mode:     "dynamic",
-				MaxTools: 12,
+				MaxTools: 14,
 				Always: []string{
-					"read_file",
-					"write_file",
-					"list_dir",
-					"edit_file",
-					"append_file",
 					"dev_view",
 					"dev_get_fields",
+					"odoo_search_read",
+					"odoo_write",
 				},
 			},
 		},
