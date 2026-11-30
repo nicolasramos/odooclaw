@@ -1,0 +1,206 @@
+package tools
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// devModuleCall is one request a generic dev_* builder sent to the evolution
+// API.
+type devModuleCall struct {
+	Path   string
+	Params map[string]any
+}
+
+type devModuleRecorder struct {
+	mu    sync.Mutex
+	calls []devModuleCall
+}
+
+func (r *devModuleRecorder) add(call devModuleCall) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, call)
+}
+
+func (r *devModuleRecorder) snapshot() []devModuleCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]devModuleCall(nil), r.calls...)
+}
+
+// proposals returns the change proposals the tool sent, in order.
+func (r *devModuleRecorder) proposals() []map[string]any {
+	var out []map[string]any
+	for _, call := range r.snapshot() {
+		if call.Path != "/odooclaw_evolution/api/change" {
+			continue
+		}
+		if action, _ := call.Params["action"].(string); action == "propose" {
+			out = append(out, call.Params)
+		}
+	}
+	return out
+}
+
+// newDevModuleServer fakes the evolution API for the generic builders: the
+// fields endpoint answers with the same model field sets dev_view uses, and the
+// change endpoint records every proposal and refuses a module payload without
+// files, like the ledger does.
+func newDevModuleServer(t *testing.T) (*DevClient, *devModuleRecorder) {
+	t.Helper()
+	recorder := &devModuleRecorder{}
+	nextID := 20
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-OdooClaw-Token") != devTestToken {
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"error": "unauthorized"}})
+			return
+		}
+		var req struct {
+			Params map[string]any `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		recorder.add(devModuleCall{Path: r.URL.Path, Params: req.Params})
+		switch r.URL.Path {
+		case "/odooclaw_evolution/api/fields":
+			model, _ := req.Params["model"].(string)
+			out := map[string]any{}
+			for name, raw := range devViewModelFieldSets[model] {
+				out[name] = raw
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{"model": model, "fields": out, "count": len(out)},
+			})
+		case "/odooclaw_evolution/api/change":
+			action, _ := req.Params["action"].(string)
+			switch action {
+			case "propose":
+				kind, _ := req.Params["kind"].(string)
+				payload, _ := req.Params["payload"].(map[string]any)
+				if kind == "module" {
+					name, _ := payload["name"].(string)
+					files, _ := payload["files"].(map[string]any)
+					if name == "" || len(files) == 0 {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"result": map[string]any{
+								"id": 19, "reference": "EVO-0019", "status": "draft",
+								"validation_error": "invalid_payload",
+								"message":          "Module payload requires name and files.",
+							},
+						})
+						return
+					}
+				}
+				nextID++
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"result": map[string]any{
+						"id": nextID, "reference": fmt.Sprintf("EVO-%04d", nextID), "status": "draft",
+					},
+				})
+			case "apply":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"result": map[string]any{"id": req.Params["change_id"], "status": "applied"},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"error": "unknown_action"}})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return NewDevClient(server.URL, devTestToken), recorder
+}
+
+// devModuleFiles reads the files of a recorded module proposal.
+func devModuleFiles(t *testing.T, proposal map[string]any) map[string]string {
+	t.Helper()
+	payload, ok := proposal["payload"].(map[string]any)
+	if !ok {
+		t.Fatalf("proposal has no payload: %+v", proposal)
+	}
+	raw, ok := payload["files"].(map[string]any)
+	if !ok {
+		t.Fatalf("proposal payload has no files: %+v", payload)
+	}
+	files := make(map[string]string, len(raw))
+	for path, content := range raw {
+		text, ok := content.(string)
+		if !ok {
+			t.Fatalf("file %s is not text: %T", path, content)
+		}
+		files[path] = text
+	}
+	return files
+}
+
+// devModuleNameOf reads the module name of a recorded module proposal.
+func devModuleNameOf(t *testing.T, proposal map[string]any) string {
+	t.Helper()
+	payload, ok := proposal["payload"].(map[string]any)
+	if !ok {
+		t.Fatalf("proposal has no payload: %+v", proposal)
+	}
+	name, _ := payload["name"].(string)
+	return name
+}
+
+// devSingleModuleProposal asserts the builder proposed exactly one module for
+// the model and returns its files.
+func devSingleModuleProposal(t *testing.T, recorder *devModuleRecorder, model string) map[string]string {
+	t.Helper()
+	proposals := recorder.proposals()
+	if len(proposals) != 1 {
+		t.Fatalf("expected one proposal, got %d: %+v", len(proposals), proposals)
+	}
+	proposal := proposals[0]
+	if kind, _ := proposal["kind"].(string); kind != "module" {
+		t.Fatalf("the change must be kind=module: %+v", proposal)
+	}
+	if level, _ := proposal["level"].(string); level != "n2" {
+		t.Fatalf("a new module must be level n2: %+v", proposal)
+	}
+	if target, _ := proposal["target_model"].(string); target != model {
+		t.Fatalf("target_model = %v, want %s", target, model)
+	}
+	name := devModuleNameOf(t, proposal)
+	if !devModuleNamePattern.MatchString(name) {
+		t.Fatalf("module name %q does not match %s", name, devModuleNamePattern.String())
+	}
+	return devModuleFiles(t, proposal)
+}
+
+// devAssertContains fails when the text is missing one of the fragments.
+func devAssertContains(t *testing.T, text, what string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if !strings.Contains(text, fragment) {
+			t.Fatalf("%s missing %q:\n%s", what, fragment, text)
+		}
+	}
+}
+
+// devAssertNoProposal fails when the tool reached the ledger at all.
+func devAssertNoProposal(t *testing.T, recorder *devModuleRecorder) {
+	t.Helper()
+	if proposals := recorder.proposals(); len(proposals) != 0 {
+		t.Fatalf("a refused request must not reach the proposer: %+v", proposals)
+	}
+}
+
+// devAssertNoCalls fails when the tool sent any request.
+func devAssertNoCalls(t *testing.T, recorder *devModuleRecorder) {
+	t.Helper()
+	if calls := recorder.snapshot(); len(calls) != 0 {
+		t.Fatalf("nothing may be sent before the request is valid: %+v", calls)
+	}
+}
