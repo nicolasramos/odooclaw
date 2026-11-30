@@ -47,7 +47,7 @@ func TestDevACLBuildsTheAccessAndTheRule(t *testing.T) {
 
 	files := devSingleModuleProposal(t, recorder, "sale.order")
 	devAssertContains(t, files["__manifest__.py"], "manifest",
-		"'depends': ['base']",
+		"'depends': ['base', 'sale']",
 		"'security/oc_acl.xml'",
 	)
 	devAssertContains(t, files["security/oc_acl.xml"], "acl xml",

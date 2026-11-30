@@ -53,7 +53,7 @@ func TestDevReportBuildsAModuleWithTheReport(t *testing.T) {
 	devAssertContains(t, files["__manifest__.py"], "manifest",
 		"'version': '18.0.1.0.0'",
 		"'license': 'LGPL-3'",
-		"'depends': ['base', 'web']",
+		"'depends': ['base', 'sale', 'web']",
 		"'report/oc_report.xml'",
 	)
 	devAssertContains(t, files["report/oc_report.xml"], "report xml",

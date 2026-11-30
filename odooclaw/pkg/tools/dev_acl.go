@@ -21,7 +21,7 @@ func (t *DevACLTool) Name() string { return "dev_acl" }
 func (t *DevACLTool) Description() string {
 	return "Give a group access to an Odoo model from parameters, without writing XML: model, group xmlid (default base.group_user), the read/write/create/delete booleans and an optional record rule {name, domain, groups}. " +
 		"It generates the module oc_acl_<slug> with security/oc_acl.xml: the ir.model.access row for the group and, when asked, the ir.rule with its domain and groups. " +
-		"The model must exist: the tool reads its fields and refuses an unknown model before proposing anything. The group must be a full xmlid; Odoo resolves the reference when the module is installed. " +
+		"The model must exist: the tool reads its fields and refuses an unknown model before proposing anything. The group must be a full xmlid; Odoo resolves the reference when the module is installed. The module depends on the module that owns the model. " +
 		"Use it instead of dev_propose_change for permissions."
 }
 
@@ -44,6 +44,11 @@ func (t *DevACLTool) Parameters() map[string]any {
 					"groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional group xmlids. Default the access group."},
 				},
 				"required": []string{"name", "domain"},
+			},
+			"depends": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional extra modules the access module needs, e.g. [\"sale\"]. The module that owns the model is always added.",
 			},
 			"apply": map[string]any{"type": "boolean", "description": "Apply the change after validating it. Default true."},
 		},
@@ -98,6 +103,10 @@ func (t *DevACLTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
+	depends, err := devDependsArg(args, model)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
 	apply := true
 	if value, ok := args["apply"].(bool); ok {
 		apply = value
@@ -114,7 +123,7 @@ func (t *DevACLTool) Execute(ctx context.Context, args map[string]any) *ToolResu
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	module := newDevModule(moduleName, "Access: "+model, fmt.Sprintf("Access rights of %s for %s", model, group), []string{"base"})
+	module := newDevModule(moduleName, "Access: "+model, fmt.Sprintf("Access rights of %s for %s", model, group), depends)
 	module.Data = []string{"security/oc_acl.xml"}
 	module.Files["security/oc_acl.xml"] = devACLXML(moduleName, model, group, read, write, create, remove, rule)
 	module.finish()

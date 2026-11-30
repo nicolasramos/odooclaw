@@ -42,7 +42,7 @@ func TestDevAutomationBuildsAWriteAutomation(t *testing.T) {
 
 	files := devSingleModuleProposal(t, recorder, "sale.order")
 	devAssertContains(t, files["__manifest__.py"], "manifest",
-		"'depends': ['base']",
+		"'depends': ['base', 'sale']",
 		"'license': 'LGPL-3'",
 		"'version': '18.0.1.0.0'",
 	)
@@ -83,7 +83,7 @@ func TestDevAutomationBuildsAMessageAutomation(t *testing.T) {
 		t.Fatalf("the default trigger is create: %+v", out)
 	}
 	files := devSingleModuleProposal(t, recorder, "sale.order")
-	devAssertContains(t, files["__manifest__.py"], "manifest", "'depends': ['base', 'mail']")
+	devAssertContains(t, files["__manifest__.py"], "manifest", "'depends': ['base', 'mail', 'sale']")
 	devAssertContains(t, files["models/oc_automation.py"], "automation python",
 		"@api.model_create_multi",
 		"records = super().create(vals_list)",
@@ -107,7 +107,7 @@ func TestDevAutomationBuildsAnActivityAutomation(t *testing.T) {
 	devAssertContains(t, files["models/oc_automation.py"], "automation python",
 		"matched.activity_schedule(summary='Llamar', note='Confirmar entrega')",
 	)
-	devAssertContains(t, files["__manifest__.py"], "manifest", "'depends': ['base', 'mail']")
+	devAssertContains(t, files["__manifest__.py"], "manifest", "'depends': ['base', 'mail', 'sale']")
 }
 
 func TestDevAutomationRefusesAnUnknownWatchField(t *testing.T) {

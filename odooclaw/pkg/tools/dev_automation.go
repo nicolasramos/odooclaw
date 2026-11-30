@@ -24,7 +24,7 @@ func (t *DevAutomationTool) Description() string {
 	return "Build an automation on an Odoo model from parameters, without writing Python: model, name, trigger (create or write), watch_fields for write, an optional condition_domain, and one action: {set_field: {field, value}}, {message: {body}} or {activity: {summary, note}}. " +
 		"It generates the module oc_automation_<slug> with a model that inherits the target, overrides create or write, filters the records with the domain and runs the action without sudo and without eval. " +
 		"model, watch_fields and the action field must exist on the model: the tool reads the fields and refuses an unknown name with the closest real ones, proposing nothing. " +
-		"message and activity need a model with chatter, and the module then depends on mail. Use it instead of dev_propose_change for an automation."
+		"message and activity need a model with chatter, and the module then depends on mail. The module always depends on the module that owns the model. Use it instead of dev_propose_change for an automation."
 }
 
 func (t *DevAutomationTool) Parameters() map[string]any {
@@ -122,9 +122,9 @@ func (t *DevAutomationTool) Execute(ctx context.Context, args map[string]any) *T
 	mail := action.Kind == "message" || action.Kind == "activity"
 	var depends []string
 	if mail {
-		depends, err = devDependsArg(args, "mail")
+		depends, err = devDependsArg(args, model, "mail")
 	} else {
-		depends, err = devDependsArg(args)
+		depends, err = devDependsArg(args, model)
 	}
 	if err != nil {
 		return ErrorResult(err.Error())
