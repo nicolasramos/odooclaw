@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.2] - 2026-11-30
+
+### Added
+
+- `dev_report`: builds a QWeb PDF report, its action and an optional menu from parameters (model, title, columns, domain, orientation).
+- `dev_automation`: builds a module that reacts on create or write with a domain condition and an action (set a field, post a message, create an activity).
+- `dev_acl`: grants or restricts model access per group and adds record rules by domain.
+- `dev_import`: imports a CSV with a column-to-field mapping as an install hook, in create, update or upsert mode.
+
+### Fixed
+
+- Generated modules are proposed with the payload key the ledger reads, so every module builder can be applied.
+
 ## [1.2.1] - 2026-11-30
 
 ### Added
