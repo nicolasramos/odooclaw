@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -141,7 +143,7 @@ func (t *DevImportTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if value, ok := args["apply"].(bool); ok {
 		apply = value
 	}
-	moduleName, err := devModuleName("oc_import_", model)
+	moduleName, err := devImportModuleName(model, mapping, header, rows)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
@@ -164,11 +166,154 @@ func (t *DevImportTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if keyField != "" {
 		result["key_field"] = keyField
 	}
+	if apply {
+		field, values := devImportKeys(header, mapping, rows, keyField)
+		if len(values) > 0 {
+			found, err := devImportCountRows(ctx, t.client, model, field, values)
+			if err != nil {
+				return ErrorResult(fmt.Sprintf(
+					"The module was applied but its rows could not be verified: %v", err))
+			}
+			if found == 0 {
+				return ErrorResult("The module was applied but no rows were found for the import keys; the data was not created.")
+			}
+			result["rows_found"] = found
+		} else {
+			return ErrorResult("The module was applied but no rows were found for the import keys; the data was not created.")
+		}
+	}
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
 	return NewToolResult(string(data))
+}
+
+// devImportModuleName builds oc_import_<model>_<hash8>. The hash covers the
+// model, the canonical mapping and the normalized rows, so two different
+// imports into the same model get different modules and each runs its
+// post_init_hook. The same content keeps the same name and is installed once.
+func devImportModuleName(model string, mapping map[string]string, header []string, rows [][]string) (string, error) {
+	columns := make([]string, 0, len(mapping))
+	for column := range mapping {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
+	index := make(map[string]int, len(header))
+	for i, name := range header {
+		index[name] = i
+	}
+	h := sha256.New()
+	h.Write([]byte(model))
+	h.Write([]byte{0x1e})
+	for _, column := range columns {
+		h.Write([]byte(column))
+		h.Write([]byte{'='})
+		h.Write([]byte(mapping[column]))
+		h.Write([]byte{0x1e})
+	}
+	h.Write([]byte{0x1d})
+	for _, row := range rows {
+		for _, column := range columns {
+			cell := ""
+			if i, ok := index[column]; ok && i < len(row) {
+				cell = strings.TrimSpace(row[i])
+			}
+			h.Write([]byte(cell))
+			h.Write([]byte{0x1f})
+		}
+		h.Write([]byte{0x1e})
+	}
+	hash := fmt.Sprintf("%x", h.Sum(nil))[:8]
+	slug := devViewSlug(model)
+	budget := devModuleMaxName - len("oc_import_") - 1 - len(hash)
+	if budget < 2 {
+		return "", fmt.Errorf("cannot build a module name from %q", model)
+	}
+	if len(slug) > budget {
+		slug = strings.Trim(slug[:budget], "_")
+	}
+	name := "oc_import_" + slug + "_" + hash
+	if !devModuleNamePattern.MatchString(name) {
+		return "", fmt.Errorf(
+			"cannot build a module name from %q: %q must match %s", model, name, devModuleNamePattern.String())
+	}
+	return name, nil
+}
+
+// devImportKeys returns the field and the normalized values the verification
+// queries: the key field, or the first mapped column when the import creates
+// rows and has no key.
+func devImportKeys(header []string, mapping map[string]string, rows [][]string, keyField string) (string, []string) {
+	field := keyField
+	column := ""
+	if field != "" {
+		for name, mapped := range mapping {
+			if mapped == field {
+				column = name
+				break
+			}
+		}
+	} else {
+		for _, name := range header {
+			if mapped, ok := mapping[name]; ok {
+				field, column = mapped, name
+				break
+			}
+		}
+	}
+	if column == "" {
+		return "", nil
+	}
+	index := -1
+	for i, name := range header {
+		if name == column {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return "", nil
+	}
+	seen := make(map[string]bool, len(rows))
+	values := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if index >= len(row) {
+			continue
+		}
+		cell := strings.TrimSpace(row[index])
+		if cell == "" || seen[cell] {
+			continue
+		}
+		seen[cell] = true
+		values = append(values, cell)
+	}
+	return field, values
+}
+
+// devImportCountRows asks Odoo how many records match the imported values. The
+// count is the evidence the install created data: the ledger can report the
+// module as applied while the hook did nothing.
+func devImportCountRows(ctx context.Context, client *DevClient, model, field string, values []string) (int, error) {
+	result, err := client.Call(ctx, "/odooclaw_evolution/api/records", map[string]any{
+		"action": "count",
+		"model":  model,
+		"field":  field,
+		"values": values,
+		"domain": []any{[]any{field, "in", values}},
+	})
+	if err != nil {
+		return 0, err
+	}
+	switch count := result["count"].(type) {
+	case float64:
+		return int(count), nil
+	case int:
+		return count, nil
+	case int64:
+		return int(count), nil
+	}
+	return 0, fmt.Errorf("the records endpoint returned no count")
 }
 
 // devImportMappingArg reads the column to field map.

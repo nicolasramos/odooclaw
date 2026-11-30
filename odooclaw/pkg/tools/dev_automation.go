@@ -98,15 +98,22 @@ func (t *DevAutomationTool) Execute(ctx context.Context, args map[string]any) *T
 		return ErrorResult("name is required: it is the automation the user sees")
 	}
 	trigger := strings.ToLower(devStringArg(args, "trigger"))
-	if trigger == "" {
-		trigger = "create"
-	}
-	if trigger != "create" && trigger != "write" {
-		return ErrorResult(fmt.Sprintf("trigger must be create or write; got %q", trigger))
-	}
 	watch, err := devStringListArg(args, "watch_fields")
 	if err != nil {
 		return ErrorResult(err.Error())
+	}
+	if trigger == "" {
+		// Watching fields only makes sense on write, so naming them picks
+		// the trigger. Without them the automation runs when the record is
+		// created, the smallest useful default.
+		if len(watch) > 0 {
+			trigger = "write"
+		} else {
+			trigger = "create"
+		}
+	}
+	if trigger != "create" && trigger != "write" {
+		return ErrorResult(fmt.Sprintf("trigger must be create or write; got %q", trigger))
 	}
 	if trigger == "create" && len(watch) > 0 {
 		return ErrorResult("watch_fields only applies to trigger=write: a created record has no changed fields")

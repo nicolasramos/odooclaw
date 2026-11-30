@@ -9,12 +9,13 @@ import (
 
 // devImportPayload is the JSON the tool returns.
 type devImportPayload struct {
-	Module  string `json:"module"`
-	Model   string `json:"model"`
-	Mode    string `json:"mode"`
-	Rows    int    `json:"rows"`
-	Columns int    `json:"columns"`
-	Applied bool   `json:"applied"`
+	Module    string `json:"module"`
+	Model     string `json:"model"`
+	Mode      string `json:"mode"`
+	Rows      int    `json:"rows"`
+	Columns   int    `json:"columns"`
+	RowsFound int    `json:"rows_found"`
+	Applied   bool   `json:"applied"`
 }
 
 func TestDevImportBuildsAModuleThatLoadsTheCSV(t *testing.T) {
@@ -34,7 +35,8 @@ func TestDevImportBuildsAModuleThatLoadsTheCSV(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
 		t.Fatalf("result is not JSON: %v\n%s", err, res.ForLLM)
 	}
-	if out.Module != "oc_import_res_partner" || out.Mode != "create" || out.Rows != 2 || out.Columns != 2 {
+	if !strings.HasPrefix(out.Module, "oc_import_res_partner_") || len(out.Module) != len("oc_import_res_partner_")+8 ||
+		out.Mode != "create" || out.Rows != 2 || out.Columns != 2 || out.RowsFound != 2 {
 		t.Fatalf("unexpected result: %+v", out)
 	}
 
@@ -283,6 +285,85 @@ func TestDevImportValidatesTheCSVAndTheMapping(t *testing.T) {
 			}
 			devAssertNoCalls(t, recorder)
 		})
+	}
+}
+
+func TestDevImportNamesTheModuleByItsContent(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	importCSV := func(csv string) string {
+		t.Helper()
+		res := NewDevImportTool(client).Execute(context.Background(), map[string]any{
+			"model":   "res.partner",
+			"csv":     csv,
+			"mapping": map[string]any{"Name": "name"},
+			"apply":   false,
+		})
+		if res.IsError {
+			t.Fatalf("unexpected error: %s", res.ForLLM)
+		}
+		proposals := recorder.proposals()
+		return devModuleNameOf(t, proposals[len(proposals)-1])
+	}
+	first := importCSV("Name\nAcme\n")
+	if again := importCSV("Name\nAcme\n"); again != first {
+		t.Fatalf("the same rows must reuse the module %s, got %s", first, again)
+	}
+	if other := importCSV("Name\nBeta\n"); other == first {
+		t.Fatalf("different rows must get a different module, both got %s", first)
+	}
+	if !strings.HasPrefix(first, "oc_import_res_partner_") {
+		t.Fatalf("unexpected module name: %s", first)
+	}
+}
+
+func TestDevImportReportsTheRowsItFound(t *testing.T) {
+	client, recorder := newDevModuleServerRows(t, 2)
+	res := NewDevImportTool(client).Execute(context.Background(), map[string]any{
+		"model":   "res.partner",
+		"csv":     "Name\nAcme\nBeta\n",
+		"mapping": map[string]any{"Name": "name"},
+	})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	var out devImportPayload
+	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
+		t.Fatalf("result is not JSON: %v", err)
+	}
+	if out.RowsFound != 2 {
+		t.Fatalf("rows_found = %d, want 2: %s", out.RowsFound, res.ForLLM)
+	}
+	var counted bool
+	for _, call := range recorder.snapshot() {
+		if call.Path != "/odooclaw_evolution/api/records" {
+			continue
+		}
+		counted = true
+		if field, _ := call.Params["field"].(string); field != "name" {
+			t.Fatalf("the count must key on the first mapped field, got %v", call.Params["field"])
+		}
+		values, _ := call.Params["values"].([]any)
+		if len(values) != 2 || values[0] != "Acme" || values[1] != "Beta" {
+			t.Fatalf("unexpected count values: %+v", call.Params["values"])
+		}
+	}
+	if !counted {
+		t.Fatalf("the applied import must ask Odoo for the row count")
+	}
+}
+
+func TestDevImportFailsWhenNoRowsWereCreated(t *testing.T) {
+	client, _ := newDevModuleServerRows(t, 0)
+	res := NewDevImportTool(client).Execute(context.Background(), map[string]any{
+		"model":   "res.partner",
+		"csv":     "Name\nAcme\n",
+		"mapping": map[string]any{"Name": "name"},
+	})
+	if !res.IsError {
+		t.Fatalf("zero rows must be an error, not a success: %s", res.ForLLM)
+	}
+	if !strings.Contains(res.ForLLM, "The module was applied but no rows were found for the import keys; the data was not created.") {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
 	}
 }
 
