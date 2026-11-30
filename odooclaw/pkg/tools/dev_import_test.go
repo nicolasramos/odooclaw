@@ -136,6 +136,82 @@ func TestDevImportEscapesQuotesInTheRowLiterals(t *testing.T) {
 	}
 }
 
+func TestDevImportAcceptsCSVWithEscapedLineBreaks(t *testing.T) {
+	// A model often sends the file as one JSON string, so the line breaks
+	// arrive as a backslash and an n. The header then reads "email\\nCliente"
+	// and the mapping fails on a file that is fine.
+	realCSV := "Name,Email\nAcme,a@acme.es\nBeta,b@beta.es\n"
+	for _, escaped := range []string{
+		`Name,Email\nAcme,a@acme.es\nBeta,b@beta.es`,
+		`Name,Email\r\nAcme,a@acme.es\r\nBeta,b@beta.es\r\n`,
+		`  Name,Email\nAcme,a@acme.es\nBeta,b@beta.es  `,
+	} {
+		header, rows, err := devImportParseCSV(devImportNormalizeCSV(escaped))
+		if err != nil {
+			t.Fatalf("parse %q: %v", escaped, err)
+		}
+		wantHeader, wantRows, err := devImportParseCSV(devImportNormalizeCSV(realCSV))
+		if err != nil {
+			t.Fatalf("parse the real csv: %v", err)
+		}
+		if strings.Join(header, "|") != strings.Join(wantHeader, "|") {
+			t.Fatalf("header = %v, want %v", header, wantHeader)
+		}
+		if len(rows) != len(wantRows) {
+			t.Fatalf("%q gave %d rows, want %d", escaped, len(rows), len(wantRows))
+		}
+		for i, row := range rows {
+			if strings.Join(row, "|") != strings.Join(wantRows[i], "|") {
+				t.Fatalf("row %d = %v, want %v", i, row, wantRows[i])
+			}
+		}
+	}
+}
+
+func TestDevImportKeepsARealCSVUnchanged(t *testing.T) {
+	realCSV := "Name,Email\nAcme,a@acme.es\n\nBeta,b@beta.es\n"
+	if got := devImportNormalizeCSV(realCSV); got != strings.TrimSpace(realCSV) {
+		t.Fatalf("a real csv must not change, got %q", got)
+	}
+	// A quoted cell keeps its escaped text when the file already has real
+	// line breaks: only the payload with no real break at all is rewritten.
+	quoted := "Name,Note\nAcme,\"line\\ninside\"\n"
+	if got := devImportNormalizeCSV(quoted); got != strings.TrimSpace(quoted) {
+		t.Fatalf("a quoted cell must not be rewritten, got %q", got)
+	}
+}
+
+func TestDevImportBuildsTheSameModuleFromEscapedBreaks(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	importCSV := func(csv string) (string, string) {
+		t.Helper()
+		res := NewDevImportTool(client).Execute(context.Background(), map[string]any{
+			"model":   "res.partner",
+			"csv":     csv,
+			"mapping": map[string]any{"Name": "name", "Email": "email"},
+			"apply":   false,
+		})
+		if res.IsError {
+			t.Fatalf("unexpected error: %s", res.ForLLM)
+		}
+		proposals := recorder.proposals()
+		proposal := proposals[len(proposals)-1]
+		return devModuleNameOf(t, proposal), devModuleFiles(t, proposal)["models/oc_import.py"]
+	}
+	escapedModule, escapedPython := importCSV(`Name,Email\nCliente Final Tres,tres@example.com\nCliente Final Cuatro,cuatro@example.com`)
+	realModule, realPython := importCSV("Name,Email\nCliente Final Tres,tres@example.com\nCliente Final Cuatro,cuatro@example.com\n")
+	if escapedModule != realModule {
+		t.Fatalf("the same rows must get the same module: %s vs %s", escapedModule, realModule)
+	}
+	if escapedPython != realPython {
+		t.Fatalf("the generated python must match:\n%s\n---\n%s", escapedPython, realPython)
+	}
+	devAssertContains(t, escapedPython, "import python",
+		"{'Name': 'Cliente Final Tres', 'Email': 'tres@example.com'}",
+		"{'Name': 'Cliente Final Cuatro', 'Email': 'cuatro@example.com'}",
+	)
+}
+
 func TestDevImportDependsOnTheModelModule(t *testing.T) {
 	// The import creates records of a model that belongs to another module, so
 	// the manifest must depend on that module or Odoo fails to build the

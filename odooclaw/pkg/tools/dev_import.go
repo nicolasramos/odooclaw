@@ -63,7 +63,7 @@ func (t *DevImportTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	text := strings.TrimPrefix(devStringArg(args, "csv"), "\ufeff")
+	text := devImportNormalizeCSV(strings.TrimPrefix(devStringArg(args, "csv"), "\ufeff"))
 	if text == "" {
 		return ErrorResult("csv is required: pass the file content as text, with the header on the first row")
 	}
@@ -347,6 +347,19 @@ func devImportMappingArg(args map[string]any) (map[string]string, error) {
 		return nil, fmt.Errorf("mapping is empty: map at least one CSV column to a field")
 	}
 	return mapping, nil
+}
+
+// devImportNormalizeCSV turns the escaped line breaks a JSON or prompt payload
+// carries into real ones. A model that sends "Name,Email\nAcme" as two literal
+// characters per break writes a one-row CSV with an email\nCliente header, and
+// the mapping fails on a header the user can see in the file.
+func devImportNormalizeCSV(text string) string {
+	if !strings.ContainsAny(text, "\r\n") && strings.Contains(text, `\n`) {
+		text = strings.ReplaceAll(text, `\r\n`, "\n")
+		text = strings.ReplaceAll(text, `\r`, "\n")
+		text = strings.ReplaceAll(text, `\n`, "\n")
+	}
+	return strings.TrimSpace(text)
 }
 
 // devImportParseCSV reads the header and the data rows, and reports a ragged
