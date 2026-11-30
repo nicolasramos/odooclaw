@@ -294,6 +294,9 @@
     "claims": {
       "guard": true
     },
+    "history": {
+      "max_messages": 40
+    },
     "mcp": {
       "enabled": true,
       "servers": {

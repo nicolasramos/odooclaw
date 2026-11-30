@@ -206,10 +206,44 @@ func (m *devModule) finish() map[string]string {
 	return m.Files
 }
 
+// devModelModulePrefixes maps the first segment of an Odoo model to the module
+// that owns it. A module that inherits or references a model must depend on
+// that model's module, or Odoo fails to build the registry at install time
+// (sale.order does not exist in registry when only base and mail are loaded).
+// The map is deterministic on purpose: a generated manifest must look the same
+// on every run, and a wrong guess is worse than the base fallback.
+var devModelModulePrefixes = map[string]string{
+	"account":  "account",
+	"crm":      "crm",
+	"helpdesk": "helpdesk_mgmt",
+	"hr":       "hr",
+	"mail":     "mail",
+	"product":  "product",
+	"project":  "project",
+	"purchase": "purchase",
+	"sale":     "sale",
+	"stock":    "stock",
+}
+
+// devModelModule returns the module that owns the model, base as the fallback.
+func devModelModule(model string) string {
+	prefix := model
+	if i := strings.IndexByte(model, '.'); i >= 0 {
+		prefix = model[:i]
+	}
+	if module, ok := devModelModulePrefixes[prefix]; ok {
+		return module
+	}
+	return "base"
+}
+
 // devDependsArg reads the depends argument and always adds the modules the
-// generated file needs (base, or web for a QWeb report). An unknown dependency
-// name is refused before the ledger sees the payload.
-func devDependsArg(args map[string]any, required ...string) ([]string, error) {
+// generated file needs: base, the module that owns the model and whatever the
+// builder requires (web for a QWeb report, mail for a chatter action). The
+// user's depends entries are additive: they are summed to the resolved ones,
+// never a replacement. An unknown dependency name is refused before the ledger
+// sees the payload.
+func devDependsArg(args map[string]any, model string, required ...string) ([]string, error) {
 	values, err := devStringListArg(args, "depends")
 	if err != nil {
 		return nil, err
@@ -220,7 +254,8 @@ func devDependsArg(args map[string]any, required ...string) ([]string, error) {
 				"depends entry %q is not a module name; pass technical names like base, sale or web", value)
 		}
 	}
-	all := append([]string{"base"}, values...)
+	all := []string{"base", devModelModule(model)}
+	all = append(all, values...)
 	all = append(all, required...)
 	return devUniqueSorted(all), nil
 }

@@ -22,7 +22,7 @@ func (t *DevReportTool) Description() string {
 	return "Build a printable PDF report for an Odoo model from parameters, without writing XML: model, title, columns [{field, label, width}], optional domain, orientation (portrait or landscape), header_text, footer_text and an optional menu entry. " +
 		"Every column must be a field the model already has: the tool reads the model fields and refuses an unknown name with the closest real ones, proposing nothing. " +
 		"It generates the module oc_report_<slug> (manifest, QWeb template with a header row and one row per document, A4 paperformat with the requested orientation, the ir.actions.report and the menu when asked) and proposes it with kind=module. " +
-		"Use it instead of dev_propose_change for a report. The module depends on web, which owns the QWeb html container."
+		"Use it instead of dev_propose_change for a report. The module depends on web, which owns the QWeb html container, and on the module that owns the model."
 }
 
 func (t *DevReportTool) Parameters() map[string]any {
@@ -96,7 +96,7 @@ func (t *DevReportTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	depends, err := devDependsArg(args, "web")
+	depends, err := devDependsArg(args, model, "web")
 	if err != nil {
 		return ErrorResult(err.Error())
 	}

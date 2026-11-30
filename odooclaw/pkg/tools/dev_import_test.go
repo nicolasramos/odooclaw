@@ -44,9 +44,11 @@ func TestDevImportBuildsAModuleThatLoadsTheCSV(t *testing.T) {
 		"'depends': ['base']",
 	)
 	if strings.Contains(files["__manifest__.py"], "import.csv") {
-		t.Fatalf("the csv is read by the hook, so it must not be a data file:\n%s", files["__manifest__.py"])
+		t.Fatalf("the csv is parsed into the module, so it must not be a data file:\n%s", files["__manifest__.py"])
 	}
-	devAssertContains(t, files["data/import.csv"], "csv", "Name,Phone", "Acme,+34600000000")
+	if _, ok := files["data/import.csv"]; ok {
+		t.Fatalf("the module must not carry a csv file: %v", devFilePaths(files))
+	}
 	devAssertContains(t, files["__init__.py"], "package init", "from .models.oc_import import post_init_hook")
 	python := files["models/oc_import.py"]
 	devAssertContains(t, python, "import python",
@@ -54,11 +56,16 @@ func TestDevImportBuildsAModuleThatLoadsTheCSV(t *testing.T) {
 		"_MODE = 'create'",
 		"'Name': 'name'",
 		"'Phone': 'phone'",
+		"_ROWS = [",
+		"{'Name': 'Acme', 'Phone': '+34600000000'}",
+		"{'Name': 'Beta', 'Phone': '+34600000001'}",
 		"def post_init_hook(env):",
+		"for number, row in enumerate(_ROWS, start=2):",
 		"with env.cr.savepoint():",
 		"model.create(values)",
 		"_logger.info(",
 	)
+	devAssertNoFileReads(t, python)
 }
 
 func TestDevImportUpdatesByIdempotently(t *testing.T) {
@@ -85,12 +92,58 @@ func TestDevImportUpdatesByIdempotently(t *testing.T) {
 	devAssertContains(t, python, "import python",
 		"_MODE = 'update'",
 		"_KEY_FIELD = 'ref'",
+		"{'Ref': 'A1', 'Name': 'Acme'}",
+		"{'Ref': 'A2', 'Name': 'Beta'}",
 		"if _MODE in ('update', 'upsert'):",
 		"record = model.search([(_KEY_FIELD, '=', key)], limit=1)",
 		"elif _MODE == 'update':",
 	)
 	if strings.Contains(python, "sudo") {
 		t.Fatalf("the hook must not escalate privileges:\n%s", python)
+	}
+	devAssertNoFileReads(t, python)
+}
+
+func TestDevImportRowsMatchTheCSV(t *testing.T) {
+	header, rows, err := devImportParseCSV("Name,Note,Amount\nAcme,\"Hello, world\",12.5\n\"Beta, S.L.\",Plain,3\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := devImportRows(header, rows, []string{"Name", "Note", "Amount"})
+	for _, want := range []string{
+		"{'Name': 'Acme', 'Note': 'Hello, world', 'Amount': '12.5'}",
+		"{'Name': 'Beta, S.L.', 'Note': 'Plain', 'Amount': '3'}",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("rows missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "{") != len(rows) {
+		t.Fatalf("expected %d rows, got:\n%s", len(rows), got)
+	}
+}
+
+func TestDevImportEscapesQuotesInTheRowLiterals(t *testing.T) {
+	header, rows, err := devImportParseCSV("Name\nO'Neil\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := devImportRows(header, rows, []string{"Name"})
+	if !strings.Contains(got, `{'Name': 'O\'Neil'}`) {
+		t.Fatalf("quote not escaped:\n%s", got)
+	}
+}
+
+func TestDevImportDependsOnTheModelModule(t *testing.T) {
+	// The import creates records of a model that belongs to another module, so
+	// the manifest must depend on that module or Odoo fails to build the
+	// registry on install.
+	depends, err := devDependsArg(map[string]any{}, "sale.order")
+	if err != nil {
+		t.Fatalf("depends: %v", err)
+	}
+	if strings.Join(depends, ",") != "base,sale" {
+		t.Fatalf("depends = %v, want base and sale", depends)
 	}
 }
 

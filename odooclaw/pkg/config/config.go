@@ -757,6 +757,30 @@ type ToolsConfig struct {
 	MCP             MCPConfig            `json:"mcp"`
 	Selection       ToolsSelectionConfig `json:"selection"`
 	Claims          ClaimsGuardConfig    `json:"claims"`
+	History         ToolsHistoryConfig   `json:"history"`
+}
+
+// DefaultMaxHistoryMessages caps the conversation history sent to the model
+// when tools.history.max_messages is unset. A long chatter thread otherwise
+// overflows the context window and the run answers "Context window exceeded"
+// instead of the user.
+const DefaultMaxHistoryMessages = 40
+
+// ToolsHistoryConfig controls how much conversation history reaches the model.
+type ToolsHistoryConfig struct {
+	// MaxMessages is the most history messages kept per request, system
+	// prompt excluded. 0 means DefaultMaxHistoryMessages; a negative value
+	// disables the cap.
+	MaxMessages int `json:"max_messages" env:"ODOOCLAW_TOOLS_HISTORY_MAX_MESSAGES"`
+}
+
+// GetMaxMessages returns the effective history cap: the configured value, or
+// DefaultMaxHistoryMessages when it is unset.
+func (c ToolsHistoryConfig) GetMaxMessages() int {
+	if c.MaxMessages == 0 {
+		return DefaultMaxHistoryMessages
+	}
+	return c.MaxMessages
 }
 
 // ClaimsGuardConfig controls the veracity guard on the final answer. The guard

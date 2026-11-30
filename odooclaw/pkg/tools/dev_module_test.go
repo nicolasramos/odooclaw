@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -202,5 +203,30 @@ func devAssertNoCalls(t *testing.T, recorder *devModuleRecorder) {
 	t.Helper()
 	if calls := recorder.snapshot(); len(calls) != 0 {
 		t.Fatalf("nothing may be sent before the request is valid: %+v", calls)
+	}
+}
+
+// devFilePaths lists the file paths of a generated module, sorted, so a failure
+// names what the module actually carries.
+func devFilePaths(files map[string]string) []string {
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// devAssertNoFileReads fails when a generated Python file reads the filesystem
+// or imports a module the generated-code gate rejects. The gate allows odoo,
+// datetime, decimal, logging, json, math, re, collections, itertools, functools,
+// uuid, hashlib, base64, zoneinfo, dateutil and pytz, so a module that imports
+// csv or os is rejected before it can be installed.
+func devAssertNoFileReads(t *testing.T, python string) {
+	t.Helper()
+	for _, forbidden := range []string{"import csv", "import os", "open(", "os.path"} {
+		if strings.Contains(python, forbidden) {
+			t.Fatalf("generated python must not contain %q:\n%s", forbidden, python)
+		}
 	}
 }
