@@ -59,8 +59,11 @@ var devViewModelFieldSets = map[string]map[string]any{
 		"mobile": devFakeField("char", "Mobile"),
 	},
 	"res.partner": {
-		"id":   devFakeField("integer", "ID"),
-		"name": devFakeField("char", "Name"),
+		"id":    devFakeField("integer", "ID"),
+		"name":  devFakeField("char", "Name"),
+		"phone": devFakeField("char", "Phone"),
+		"email": devFakeField("char", "Email"),
+		"ref":   devFakeField("char", "Reference"),
 	},
 }
 
