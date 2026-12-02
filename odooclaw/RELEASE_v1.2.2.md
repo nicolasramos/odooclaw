@@ -1,25 +1,25 @@
 # OdooClaw 1.2.2
 
-Fecha: 2026-11-30.
+Date: 2026-11-30.
 
-Cuatro herramientas genéricas nuevas, en la línea de dev_view: el modelo pasa parámetros y el motor construye un módulo propio, lo propone al ledger y lo aplica si se pide.
+Four new generic tools, in the line of dev_view: the model passes parameters and the engine builds its own module, proposes it to the ledger and applies it when asked.
 
-- `dev_report`: modelo, título, columnas, dominio y orientación. Genera el QWeb PDF, su acción y el menú opcional, validando que cada columna existe.
-- `dev_automation`: disparador create o write, campos vigilados, condición por dominio y acción (escribir un campo, publicar un mensaje o crear una actividad). Python del módulo, sin eval y sin sudo, con guarda para no reentrar.
-- `dev_acl`: modelo, grupo, permisos de lectura, escritura, creación y borrado, y regla de registro por dominio.
-- `dev_import`: CSV con mapeo de columnas, en modo crear, actualizar o ambos por clave, como hook de instalación, con savepoint por fila e informe en el log.
+- `dev_report`: model, title, columns, domain and orientation. It generates the QWeb PDF, its action and the optional menu, validating that every column exists.
+- `dev_automation`: create or write trigger, watched fields, a condition by domain and one action (write a field, post a message or create an activity). Module Python, no eval and no sudo, with a guard against re-entry.
+- `dev_acl`: model, group, read, write, create and unlink permissions, and a record rule by domain.
+- `dev_import`: CSV with a column mapping, in create, update or both mode by key, as an install hook, with a savepoint per row and a report in the log.
 
-Correcciones del ciclo de certificación:
+Certification-cycle fixes:
 
-- Los módulos generados se proponen con la clave que el ledger lee (`module`), no `name`.
-- `dev_acl` resuelve el grupo contra `ir.model.data` antes de proponer: si el xmlid no existe, devuelve qué grupos sí existen en vez de dejar un cambio validated a medias.
-- `dev_import` verifica las filas después de aplicar: el ledger puede decir `applied` sin que el hook haya escrito nada, y ahora eso se detecta y se reporta.
-- `dev_import` acepta saltos de línea escapados en el CSV que llega del chat.
-- El módulo Odoo expone `/odooclaw_evolution/api/records` (search y count por dominio), que es lo que permite a `dev_acl` y `dev_import` comprobar contra Odoo en lugar de fiarse del informe.
+- Generated modules are proposed with the key the ledger reads (`module`), not `name`.
+- `dev_acl` resolves the group against `ir.model.data` before proposing: if the xmlid does not exist, it reports which groups do exist instead of leaving a half validated change.
+- `dev_import` verifies the rows after applying: the ledger can say `applied` without the hook having written anything, and that is now detected and reported.
+- `dev_import` accepts escaped line breaks in the CSV that arrives from chat.
+- The Odoo module exposes `/odooclaw_evolution/api/records` (search and count by domain), which is what lets `dev_acl` and `dev_import` check against Odoo instead of trusting the report.
 
-Verificación: build, vet y toda la suite Go en verde; 20 funciones de test y 32 subtests para las cuatro herramientas. Módulo Odoo: 38 tests, 0 fallos en Odoo 18 sobre base limpia, incluidos los 8 del endpoint de records.
+Verification: build, vet and the whole Go suite green; 20 test functions and 32 subtests for the four tools. Odoo module: 38 tests, 0 failures on Odoo 18 over a clean base, including the 8 of the records endpoint.
 
-Certificación en vivo (preview con LFM3 1.7B, selección dinámica de 14 herramientas, mensaje natural en el chatter de un pedido):
+Live certification (preview with LFM3 1.7B, dynamic selection of 14 tools, natural message in the chatter of a sale order):
 
-- ACL (pedido 25): "Da permisos de lectura y escritura del modelo de pedidos de venta al grupo de usuarios internos". `dev_acl` entra en offered=14, se llama sin que el usuario nombre la herramienta, resuelve `base.group_user`, el cambio EVO-0224 queda applied y aparece un `ir.model.access` real con lectura y escritura. Rollback limpio: la fila desaparece.
-- IMPORT (pedido 28): "Importa estos clientes desde CSV: nombre,email / Cliente Final Cinco,cinco@example.com / Cliente Final Seis,seis@example.com". `dev_import` entra en offered=14, se llama en la primera iteración sin nombrarla, el cambio EVO-0225 queda applied con `rows_found=2` y los dos partners existen con esos correos. Rollback limpio: módulo desinstalado y partners de prueba borrados.
+- ACL (order 25): "Give read and write permission on the sale order model to the internal users group". `dev_acl` enters offered=14, is called without the user naming the tool, resolves `base.group_user`, the EVO-0224 change ends applied and a real `ir.model.access` row with read and write appears. Clean rollback: the row disappears.
+- IMPORT (order 28): "Import these customers from CSV: nombre,email / Cliente Final Cinco,cinco@example.com / Cliente Final Seis,seis@example.com". `dev_import` enters offered=14, is called on the first iteration without being named, the EVO-0225 change ends applied with `rows_found=2` and the two partners exist with those emails. Clean rollback: module uninstalled and test partners deleted.
