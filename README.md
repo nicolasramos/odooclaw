@@ -46,10 +46,10 @@ You can run OdooClaw with:
 
 ```bash
 # Linux (llama.cpp + n-gram speculative decoding, +49% tok/s)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.0/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
 
 # Apple Silicon (oMLX/MLX, never llama.cpp on Mac)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.0/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
 ```
 
 The installer builds the runtime, downloads the models from HuggingFace and writes the

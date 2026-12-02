@@ -1,23 +1,23 @@
 # OdooClaw 1.2.1
 
-Fecha: 2026-11-30.
+Date: 2026-11-30.
 
-## Lo que entra
+## What ships
 
-- **dev_view**: herramienta generica que construye vistas heredadas a partir de parametros (modelo, tipo, columnas, dominio, orden, agrupacion, menu). El modelo no escribe XML nunca. Cubre list, form y kanban, crea campos nuevos con help y propone vista, accion y menu.
-- **Seleccion de herramientas por turno**: el motor elige una lista corta (12 por defecto) con nucleo fijo y busqueda por el texto del mensaje, y deja el catalogo completo accesible con find_tools. Configurable con tools.selection.mode (dynamic por defecto, all como escape). Telemetria de ahorro por turno.
-- **dev_view rechaza campos inexistentes**: valida cada columna contra los campos reales del modelo antes de proponer y devuelve sugerencias. Nunca deja un cambio validated con campos inventados.
-- **Apply atomico de vistas**: valida el arch contra el modelo antes de crear nada, tambien dentro de subvistas x2many, y borra lo creado si el apply falla. No quedan vistas huerfanas.
-- **Guarda de veracidad**: si la respuesta final afirma haber creado o aplicado algo y en el run no hay ninguna aplicacion real, el motor la corrige con el motivo del ultimo error antes de publicarla.
-- **Walker de vistas**: los marcadores position de archs heredados se validan contra el modelo de la vista, no contra el comodelo.
+- **dev_view**: generic tool that builds an inherited view from parameters (model, type, columns, domain, order, grouping, menu). The model never writes XML. It covers list, form and kanban, creates new fields with help text and proposes the view, the action and the menu.
+- **Per-turn tool selection**: the engine picks a short list (12 by default) with a fixed core and search over the message text, and keeps the full catalog reachable through find_tools. Configurable with tools.selection.mode (dynamic by default, all as the escape hatch). Per-turn savings telemetry.
+- **dev_view refuses fields that do not exist**: it validates every column against the real fields of the model before proposing and returns suggestions. It never leaves a change validated with invented fields.
+- **Atomic view apply**: it validates the arch against the model before creating anything, also inside x2many subviews, and deletes what was created if the apply fails. No orphan views are left behind.
+- **Truthfulness guard**: if the final answer claims it created or applied something and the run contains no real apply, the engine corrects it with the reason of the last error before publishing it.
+- **View walker**: the position markers of inherited archs are validated against the model of the view, not against the comodel.
 
-## Verificacion
+## Verification
 
-- Motor: go build, go vet y go test en verde (50 paquetes).
-- Modulo: 22 tests, 0 fallos en Odoo 18.
-- Staging: prueba en vivo desde el chatter con LFM3 1.7B, seleccion dinamica 12/173 y rechazo de columnas inventadas verificado en los logs.
+- Engine: go build, go vet and go test green (50 packages).
+- Module: 22 tests, 0 failures on Odoo 18.
+- Staging: live test from the chatter with LFM3 1.7B, dynamic selection 12/173 and refusal of invented columns verified in the logs.
 
-## Notas
+## Notes
 
-- El modelo por defecto del repositorio sigue vacio; en staging se usa LFM3-1.7B-MLX-4bit.
-- Los modelos pequenos probados (Hammer, Phi-4-mini, Granite, Gemma 4 E4B, Qwen 3.5, LFM3 VL/Omni) no completan la tarea con este prompt; la familia LFM3 1.7B es la unica que llega a usar las herramientas correctas.
+- The default model of the repository is still empty; staging uses LFM3-1.7B-MLX-4bit.
+- The small models tested (Hammer, Phi-4-mini, Granite, Gemma 4 E4B, Qwen 3.5, LFM3 VL/Omni) do not complete the task with this prompt; the LFM3 1.7B family is the only one that gets as far as using the right tools.
