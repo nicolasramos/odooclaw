@@ -22,6 +22,7 @@ The self-improvement system is the second one. It follows the same logic as Herm
 | `skill_view` | `slug` | Returns the full body and records usage. |
 | `skill_list` | none | Returns the active index only. |
 | `skill_rollback` | `slug`, `version` | Restores that body as a new version. History is append-only. |
+| `skill_archive` | `slug`, `reason` | Retires a skill without deleting anything. The reason is required and stored. |
 | `session_close` | `subject`, `agreements`, `ids`, `procedure` | Writes the close record and proposes a skill when the procedure can be run again. |
 
 ## Prompt index
@@ -104,6 +105,18 @@ Three rules are deliberate:
 - **The slug comes from the subject.** It is folded the same way the store validates it (lowercase ASCII alphanumerics and dashes), so "Creación de una posición fiscal" and "Creacion de una posicion fiscal" land on one slug instead of two.
 
 Switch it off with `"promote_on_session_close": false` and a close records the summary and states that promotion was disabled.
+
+## Archiving instead of deleting
+
+A skill can carry months of corrections, so there is still no delete tool. `skill_archive` is the retirement half of that decision, and it is non-destructive by construction:
+
+- the row keeps its body and version; `skill_versions` keeps every snapshot;
+- the `skills/learned/<slug>/SKILL.md` mirror is left untouched;
+- only the status changes to `archived`, which takes the skill out of both the active and the proposed index.
+
+A reason is required and stored with the skill (`archived_reason`, `archived_at`), because an archive that does not say why is indistinguishable from a mistake. Reversing it is an ordinary `skill_patch`-style update back to `active` or `proposed` — no history is lost in either direction.
+
+Skills promoted from a session close and never published are the case this exists for: retire them with a reason instead of leaving `proposed` rows piling up.
 
 ## Why versioning matters
 

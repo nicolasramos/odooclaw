@@ -147,6 +147,9 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewSkillViewTool(skillStore))
 		toolsRegistry.Register(tools.NewSkillListTool(skillStore))
 		toolsRegistry.Register(tools.NewSkillRollbackTool(skillStore))
+		// Archiving is the only retirement a learned skill has, and it is not a
+		// delete: the row, its versions and the mirror stay.
+		toolsRegistry.Register(tools.NewSkillArchiveTool(skillStore))
 	}
 	// OdooClaw Live: dev_* tools act on the Odoo instance bound to this channel.
 	// The Odoo module owns validation, permissions and the change ledger.

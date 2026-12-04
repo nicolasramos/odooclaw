@@ -28,6 +28,10 @@ type fakeSkillStore struct {
 	listErr     error
 	rollbackErr error
 	touchErr    error
+	archiveErr  error
+
+	archivedSlug  string
+	archiveReason string
 }
 
 func newFakeSkillStore() *fakeSkillStore {
@@ -115,6 +119,21 @@ func (f *fakeSkillStore) Rollback(slug string, version int) (*memory.Skill, erro
 func (f *fakeSkillStore) TouchUsage(slug string) error {
 	f.touched = append(f.touched, slug)
 	return f.touchErr
+}
+
+func (f *fakeSkillStore) Archive(slug, reason string) (*memory.Skill, error) {
+	if f.archiveErr != nil {
+		return nil, f.archiveErr
+	}
+	skill, ok := f.skills[slug]
+	if !ok {
+		return nil, memory.ErrSkillNotFound
+	}
+	f.archivedSlug = slug
+	f.archiveReason = reason
+	skill.Status = memory.SkillStatusArchived
+	skill.ArchiveReason = reason
+	return skill, nil
 }
 
 func validWriteArgs() map[string]any {
