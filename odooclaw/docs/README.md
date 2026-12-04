@@ -19,6 +19,7 @@ OdooClaw is a specialized version of PicoClaw, tailored for integration with **O
 - [Browser Extension Distribution](BROWSER_EXTENSION_DISTRIBUTION.md): Internal packaging, dual-browser ZIP artifacts, and store-readiness notes.
 - [Doodba Minimal Stack Example](DOODBA_MINIMAL_STACK_EXAMPLE.md): Copy/paste-ready files for `prod.yaml`, env variables, minimal OdooClaw config, and Redis-backed baseline.
 - [SQLite Memory Backend](SQLITE_MEMORY.md): HOT + COLD memory architecture, runtime paths, retrieval behavior, and historical memory tools.
+- [Self-Improvement System](SELF_IMPROVEMENT.md): agent-managed skills with the Hermes logic (index in the prompt, on-demand body, versioning and rollback), backed by SQLite.
 - [Odoo Chat Memory QA Guide](ODOO_CHAT_MEMORY_QA.md): Manual end-to-end validation scenarios from Odoo Discuss (scope isolation, temporal facts, explainability, and Odoo source-of-truth checks).
 
 ### 3. Business Operations Guides
