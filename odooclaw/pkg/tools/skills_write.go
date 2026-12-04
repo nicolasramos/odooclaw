@@ -261,6 +261,9 @@ func (t *SkillViewTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	skill, err := t.store.Get(slug)
 	if err != nil {
+		if errors.Is(err, memory.ErrSkillNotFound) {
+			return ErrorResult(unknownSkillMessage(slug, t.store)).WithError(err)
+		}
 		return skillStoreError("skill_view", err)
 	}
 
@@ -272,6 +275,38 @@ func (t *SkillViewTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	var b strings.Builder
 	fmt.Fprintf(&b, "Skill %s (v%d, %s)\n%s\n\n%s", skill.Slug, skill.Version, skill.Status, skill.Description, skill.Body)
 	return SilentResult(b.String())
+}
+
+// maxSlugsInNotFoundError caps how many available slugs an unknown skill_view
+// echoes back. The index is short by design; ten covers it without flooding
+// the context of a model that just guessed.
+const maxSlugsInNotFoundError = 10
+
+// unknownSkillMessage is the error a model gets when it invents a slug. It
+// names what actually exists and forbids guessing again, which is the lesson
+// from the run that called skill_view twice with made-up names and never
+// wrote the skill.
+func unknownSkillMessage(slug string, store SkillStore) string {
+	message := fmt.Sprintf("skill not found: %q.", slug)
+	if store == nil {
+		return message + " no inventes slugs: usa los del índice o crea uno con skill_write."
+	}
+	skills, err := store.List(memory.SkillStatusActive)
+	if err != nil || len(skills) == 0 {
+		return message + " The active index is empty: no inventes slugs, create it with skill_write."
+	}
+	slugs := make([]string, 0, min(len(skills), maxSlugsInNotFoundError))
+	for _, skill := range skills {
+		if len(slugs) == maxSlugsInNotFoundError {
+			break
+		}
+		slugs = append(slugs, skill.Slug)
+	}
+	message += fmt.Sprintf(" Available slugs (%d): %s.", len(skills), strings.Join(slugs, ", "))
+	if len(skills) > len(slugs) {
+		message += fmt.Sprintf(" (%d more, see skill_list.)", len(skills)-len(slugs))
+	}
+	return message + " no inventes slugs: use one of these, or create it with skill_write."
 }
 
 // SkillListTool prints the index of active learned skills.
@@ -309,12 +344,16 @@ func (t *SkillListTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("skill_list failed: %v", err)).WithError(err)
 	}
-	if len(skills) == 0 {
-		return SilentResult("No learned skills yet.")
-	}
 
+	// Stable format whether or not the index has rows: the model reads the
+	// header count first, and an empty index must still be recognisable as
+	// an index rather than a failure.
 	var b strings.Builder
 	fmt.Fprintf(&b, "Learned skills (%d):\n", len(skills))
+	if len(skills) == 0 {
+		b.WriteString("(none yet — no inventes slugs: create one with skill_write)")
+		return SilentResult(b.String())
+	}
 	for _, skill := range skills {
 		fmt.Fprintf(&b, "- %s: %s\n", skill.Slug, skill.Description)
 	}

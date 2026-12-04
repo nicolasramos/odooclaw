@@ -63,6 +63,11 @@ type AgentInstance struct {
 	ToolSelectionMaxTools int
 	ToolSelectionAlways   []string
 	ToolSelectionAreas    []string
+
+	// SkillSteering keeps skill_list/skill_view (and skill_write on learning
+	// intent) in the short list regardless of per-turn scoring. Resolved from
+	// tools.skills.steering, default true.
+	SkillSteering bool
 }
 
 // NewAgentInstance creates an agent instance from config.
@@ -135,6 +140,7 @@ func NewAgentInstance(
 	if cfg.Tools.Skills.SelfImprovement.IsEnabled() {
 		skillStore := corememory.NewSkillStore(workspace)
 		contextBuilder.SetSkillStore(skillStore)
+		contextBuilder.SetSkillSteering(cfg.Tools.Skills.SelfImprovement.SteeringEnabled())
 		skillMode := cfg.Tools.Skills.SelfImprovement.EffectiveMode()
 		toolsRegistry.Register(tools.NewSkillWriteTool(skillStore, skillMode))
 		toolsRegistry.Register(tools.NewSkillPatchTool(skillStore, skillMode))
@@ -310,6 +316,7 @@ func NewAgentInstance(
 		ToolSelectionMaxTools: toolSelection.MaxTools,
 		ToolSelectionAlways:   toolSelection.Always,
 		ToolSelectionAreas:    toolSelection.Areas,
+		SkillSteering:         cfg.Tools.Skills.SelfImprovement.SteeringEnabled(),
 	}
 }
 

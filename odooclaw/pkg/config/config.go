@@ -831,11 +831,22 @@ type SkillsSelfImprovementConfig struct {
 	// (new skills and patches are stored as proposed and stay out of the
 	// prompt index until promoted).
 	Mode string `json:"mode" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_MODE"`
+	// Steering keeps the skill_* tools in front of the model when the store
+	// has content and when the user message asks to learn something, instead
+	// of leaving them to per-turn scoring. Unset means enabled.
+	Steering *bool `json:"steering,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_STEERING"`
 }
 
 // IsEnabled reports the effective self-improvement switch.
 func (c SkillsSelfImprovementConfig) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
+}
+
+// SteeringEnabled reports the effective steering switch. Unset means enabled:
+// the measured failure mode was a model that never saw skill_write, so the
+// reinforcement is the product default.
+func (c SkillsSelfImprovementConfig) SteeringEnabled() bool {
+	return c.Steering == nil || *c.Steering
 }
 
 // EffectiveMode returns "auto" or "propose"; anything else falls back to
