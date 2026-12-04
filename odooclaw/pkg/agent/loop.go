@@ -225,6 +225,22 @@ func registerSharedTools(
 		agent.Tools.Register(tools.NewMemorySetPendingTool(sessionMemStore))
 		agent.Tools.Register(tools.NewMemoryClearPendingTool(sessionMemStore))
 
+		// NRA-6015: closing a session writes its close record and, when that
+		// record documents a repeatable procedure, proposes a learned skill.
+		// The promoter is the same store the skill_* tools write to, so a
+		// proposal lands next to the skills the model already has — as proposed.
+		var skillPromoter tools.SkillPromoter
+		if agent.ContextBuilder != nil {
+			if skillStore := agent.ContextBuilder.SkillStore(); skillStore != nil {
+				skillPromoter = corememory.NewSkillPromoter(skillStore)
+			}
+		}
+		agent.Tools.Register(tools.NewSessionCloseTool(
+			sessionMemStore,
+			skillPromoter,
+			cfg.Tools.Skills.SelfImprovement.PromoteOnSessionCloseEnabled(),
+		))
+
 		// Skill discovery and installation tools
 		registryMgr := skills.NewRegistryManagerFromConfig(skills.RegistryConfig{
 			MaxConcurrentSearches: cfg.Tools.Skills.MaxConcurrentSearches,

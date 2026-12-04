@@ -82,3 +82,33 @@ func TestSkillsSelfImprovementUnknownModeFallsBackToAuto(t *testing.T) {
 		t.Fatalf("mode = %q, want auto fallback", got)
 	}
 }
+
+// NRA-6015: closing a session promotes a skill unless the switch says otherwise.
+// Unset means on, so the behaviour is the product default.
+func TestSkillsSelfImprovementPromoteOnSessionCloseDefaultsToTrue(t *testing.T) {
+	if got := DefaultConfig().Tools.Skills.SelfImprovement; !got.PromoteOnSessionCloseEnabled() {
+		t.Fatal("promote_on_session_close must be enabled by default")
+	}
+
+	var zero SkillsSelfImprovementConfig
+	if !zero.PromoteOnSessionCloseEnabled() {
+		t.Fatal("unset promote_on_session_close must mean enabled")
+	}
+}
+
+func TestSkillsSelfImprovementPromoteOnSessionCloseSwitch(t *testing.T) {
+	var parsed SkillsSelfImprovementConfig
+	if err := json.Unmarshal([]byte(`{"promote_on_session_close": false}`), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if parsed.PromoteOnSessionCloseEnabled() {
+		t.Fatal("explicit false must disable promotion on session close")
+	}
+
+	if err := json.Unmarshal([]byte(`{"promote_on_session_close": true}`), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !parsed.PromoteOnSessionCloseEnabled() {
+		t.Fatal("explicit true must keep promotion on session close enabled")
+	}
+}

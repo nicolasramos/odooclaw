@@ -450,7 +450,8 @@
       "self_improvement": {
         "enabled": true,
         "mode": "auto",
-        "steering": true
+        "steering": true,
+        "promote_on_session_close": true
       }
     }
   },

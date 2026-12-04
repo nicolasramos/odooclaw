@@ -24,6 +24,10 @@ const (
 	// stays out of the prompt index until it is promoted (status flipped to
 	// active) by an operator or a later tool.
 	SkillStatusProposed = "proposed"
+	// SkillStatusArchived marks a retired skill. Archiving is the only
+	// retirement path and it never deletes: the row, every version and the
+	// Markdown mirror stay, and the skill leaves both indexes.
+	SkillStatusArchived = "archived"
 
 	maxSkillDescriptionLength = 60
 )
@@ -57,6 +61,11 @@ type Skill struct {
 	UpdatedAt   int64  `json:"updated_at"`
 	UsageCount  int    `json:"usage_count"`
 	LastUsedAt  int64  `json:"last_used_at,omitempty"`
+
+	// ArchiveReason and ArchivedAt document an archive decision: which skill
+	// was retired and why. Archiving never deletes anything.
+	ArchiveReason string `json:"archive_reason,omitempty"`
+	ArchivedAt    int64  `json:"archived_at,omitempty"`
 }
 
 // SkillVersion is one historical snapshot of a skill body.
@@ -228,8 +237,8 @@ func (s *SkillStore) Update(slug string, patch SkillPatch) (*Skill, error) {
 	if err != nil {
 		return nil, err
 	}
-	if patch.Body == nil && patch.Description == nil {
-		return nil, fmt.Errorf("skill update requires a body or a description")
+	if patch.Body == nil && patch.Description == nil && strings.TrimSpace(patch.Status) == "" {
+		return nil, fmt.Errorf("skill update requires a body, a description or a status")
 	}
 
 	current, err := s.Get(slug)
@@ -331,7 +340,7 @@ func (s *SkillStore) Get(slug string) (*Skill, error) {
 	defer db.Close()
 
 	return scanSkill(db.QueryRow(`
-		SELECT slug, name, description, body, version, status, created_at, updated_at, usage_count, coalesce(last_used_at, 0)
+		SELECT slug, name, description, body, version, status, created_at, updated_at, usage_count, coalesce(last_used_at, 0), coalesce(archived_at, 0), coalesce(archived_reason, '')
 		FROM skills WHERE slug = ?
 	`, slug))
 }
@@ -554,6 +563,51 @@ func (s *SkillStore) TouchUsage(slug string) error {
 	return nil
 }
 
+// Archive retires a skill without deleting anything. The row keeps its body and
+// version, skill_versions keeps every snapshot and the Markdown mirror stays on
+// disk; only the status changes, which is what takes the skill out of the active
+// and proposed indexes. The reason is required and stored: an archive has to say
+// which skill was retired and why, or it is indistinguishable from a mistake.
+//
+// Reversing an archive is an ordinary Update with status active or proposed.
+func (s *SkillStore) Archive(slug, reason string) (*Skill, error) {
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
+
+	slug, err := ValidateSkillSlug(slug)
+	if err != nil {
+		return nil, err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, fmt.Errorf("archiving a skill requires a reason naming the skill and why it is retired")
+	}
+
+	current, err := s.Get(slug)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().Unix()
+	db, err := s.openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`
+		UPDATE skills SET status = ?, archived_at = ?, archived_reason = ? WHERE slug = ?
+	`, SkillStatusArchived, now, reason, slug); err != nil {
+		return nil, fmt.Errorf("archive skill %q: %w", slug, err)
+	}
+
+	current.Status = SkillStatusArchived
+	current.ArchivedAt = now
+	current.ArchiveReason = reason
+	return current, nil
+}
+
 func (s *SkillStore) openDB() (*sql.DB, error) {
 	if s.initErr != nil {
 		return nil, s.initErr
@@ -594,7 +648,9 @@ func initSkillSchema(db *sql.DB) error {
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
 			usage_count INTEGER NOT NULL DEFAULT 0,
-			last_used_at INTEGER
+			last_used_at INTEGER,
+			archived_at INTEGER,
+			archived_reason TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS skill_versions (
 			slug TEXT NOT NULL,
@@ -613,7 +669,55 @@ func initSkillSchema(db *sql.DB) error {
 		}
 	}
 
+	// An existing skills.sqlite predates the archive columns. SQLite has no
+	// IF NOT EXISTS for ADD COLUMN, so the columns are read first and added only
+	// when missing; a store created before NRA-6015 keeps every row it holds.
+	columns, err := skillColumns(db)
+	if err != nil {
+		return err
+	}
+	for column, definition := range map[string]string{
+		"archived_at":     "ALTER TABLE skills ADD COLUMN archived_at INTEGER",
+		"archived_reason": "ALTER TABLE skills ADD COLUMN archived_reason TEXT",
+	} {
+		if columns[column] {
+			continue
+		}
+		if _, err := db.Exec(definition); err != nil {
+			return fmt.Errorf("add skills column %q: %w", column, err)
+		}
+	}
+
 	return nil
+}
+
+// skillColumns lists the columns a skills table already has.
+func skillColumns(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(skills)`)
+	if err != nil {
+		return nil, fmt.Errorf("read skills schema: %w", err)
+	}
+	defer rows.Close()
+
+	columns := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			typ     string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return nil, fmt.Errorf("scan skills schema: %w", err)
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate skills schema: %w", err)
+	}
+	return columns, nil
 }
 
 // ValidateSkillSlug trims the input and checks it against skillSlugPattern.
@@ -644,8 +748,10 @@ func normalizeSkillStatus(status string) (string, error) {
 		return SkillStatusActive, nil
 	case SkillStatusProposed:
 		return SkillStatusProposed, nil
+	case SkillStatusArchived:
+		return SkillStatusArchived, nil
 	default:
-		return "", fmt.Errorf("invalid skill status %q (want %q or %q)", status, SkillStatusActive, SkillStatusProposed)
+		return "", fmt.Errorf("invalid skill status %q (want %q, %q or %q)", status, SkillStatusActive, SkillStatusProposed, SkillStatusArchived)
 	}
 }
 
@@ -670,6 +776,8 @@ func scanSkill(row rowScanner) (*Skill, error) {
 		&skill.UpdatedAt,
 		&skill.UsageCount,
 		&skill.LastUsedAt,
+		&skill.ArchivedAt,
+		&skill.ArchiveReason,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w", ErrSkillNotFound)
