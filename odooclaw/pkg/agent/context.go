@@ -24,6 +24,7 @@ type ContextBuilder struct {
 	workspace           string
 	skillsLoader        *skills.SkillsLoader
 	skillStore          *corememory.SkillStore
+	skillsSteering      *bool // nil means on: keep the skill_* tools and the learning hint in front of the model
 	memory              *MemoryStore
 	knowledge           *KnowledgeStore
 	browser             browserContextResolver
@@ -104,6 +105,14 @@ func (cb *ContextBuilder) Knowledge() *KnowledgeStore {
 // shared with the skill_* tools.
 func (cb *ContextBuilder) SetSkillStore(store *corememory.SkillStore) {
 	cb.skillStore = store
+	cb.InvalidateCache()
+}
+
+// SetSkillSteering sets the tools.skills.steering switch. False turns off the
+// per-turn learning hint and the skill_* reinforcement in tool selection;
+// leaving it unset keeps the product default (on).
+func (cb *ContextBuilder) SetSkillSteering(enabled bool) {
+	cb.skillsSteering = &enabled
 	cb.InvalidateCache()
 }
 
@@ -304,10 +313,12 @@ func (cb *ContextBuilder) buildLearnedSkillsSection() string {
 	}
 
 	lines := make([]string, 0, len(learnedSkills))
+	slugs := make([]string, 0, len(learnedSkills))
 	for _, skill := range learnedSkills {
 		if _, duplicated := fileSkills[skill.Slug]; duplicated {
 			continue
 		}
+		slugs = append(slugs, skill.Slug)
 		lines = append(lines, fmt.Sprintf("- %s: %s", skill.Slug, skill.Description))
 	}
 	if len(lines) == 0 {
@@ -315,7 +326,9 @@ func (cb *ContextBuilder) buildLearnedSkillsSection() string {
 	}
 
 	return "# Learned skills\n\n" +
-		"Skills the agent wrote during earlier work. Call skill_view with the slug when a task matches one of them.\n\n" +
+		"Skills the agent wrote during earlier work. Use exactly these slugs: " + strings.Join(slugs, ", ") + ".\n" +
+		"Call skill_view with one of those slugs when a task matches.\n" +
+		"Do not invent slugs: if a skill you need is not in this list, do not look it up — create it with skill_write.\n\n" +
 		strings.Join(lines, "\n")
 }
 
@@ -677,6 +690,13 @@ func (cb *ContextBuilder) buildDynamicContext(
 	browserContext := cb.getBrowserContext(channel, chatID, senderID)
 	if browserContext != "" {
 		fmt.Fprintf(&sb, "\n\n## Browser Context Usage\nThe user has explicitly shared their current browser tab with you for this conversation.\nTreat the Browser Context block below as what is currently visible on their screen.\nIf the user asks what you see on screen, answer from that Browser Context.\nWhen visible tables or list rows are present, use all listed rows and footer totals before asking the user for missing items.\nDo not say you cannot see the screen when Browser Context is present.\n\n%s", browserContext)
+	}
+
+	// Learning steering lives in the dynamic part on purpose: it depends on
+	// the current message and must never invalidate the cached static prefix.
+	// It only fires when the store is wired and the switch is on.
+	if cb.skillStore != nil && cb.skillsSteeringEnabled() && DetectSkillLearningIntent(currentMessage) {
+		fmt.Fprintf(&sb, "\n\n%s", skillSteeringInstruction(cb.activeSkillSlugs()))
 	}
 
 	return sb.String()

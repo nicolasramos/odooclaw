@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -302,8 +303,52 @@ func TestSkillListToolEmpty(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected error: %s", result.ForLLM)
 	}
-	if !strings.Contains(result.ForLLM, "No learned skills") {
+	// The empty index uses the same header as a populated one, so the model
+	// can tell "no skills yet" from "the call failed".
+	if !strings.Contains(result.ForLLM, "Learned skills (0):") {
 		t.Fatalf("unexpected empty message: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "no inventes slugs") {
+		t.Fatalf("empty index does not forbid invented slugs: %s", result.ForLLM)
+	}
+}
+
+func TestSkillViewUnknownSlugListsAvailableSlugs(t *testing.T) {
+	store := newFakeSkillStore()
+	store.skills["informe-itv"] = &memory.Skill{Slug: "informe-itv", Description: "ITV report", Status: memory.SkillStatusActive}
+	store.skills["cierre-caja"] = &memory.Skill{Slug: "cierre-caja", Description: "Cash close", Status: memory.SkillStatusActive}
+	store.skills["staged"] = &memory.Skill{Slug: "staged", Description: "proposed", Status: memory.SkillStatusProposed}
+
+	result := NewSkillViewTool(store).Execute(context.Background(), map[string]any{"slug": "report-patterns"})
+	if !result.IsError {
+		t.Fatal("an unknown slug must be an error")
+	}
+	for _, want := range []string{"report-patterns", "informe-itv", "cierre-caja", "no inventes slugs"} {
+		if !strings.Contains(result.ForLLM, want) {
+			t.Fatalf("not-found message missing %q: %s", want, result.ForLLM)
+		}
+	}
+	if strings.Contains(result.ForLLM, "staged") {
+		t.Fatalf("proposed skill leaked into the available list: %s", result.ForLLM)
+	}
+}
+
+func TestSkillViewUnknownSlugCapsTheIndexAtTen(t *testing.T) {
+	store := newFakeSkillStore()
+	for i := 0; i < 15; i++ {
+		slug := fmt.Sprintf("skill-%02d", i)
+		store.skills[slug] = &memory.Skill{Slug: slug, Status: memory.SkillStatusActive}
+	}
+
+	result := NewSkillViewTool(store).Execute(context.Background(), map[string]any{"slug": "invented"})
+	if !result.IsError {
+		t.Fatal("an unknown slug must be an error")
+	}
+	if strings.Count(result.ForLLM, "skill-") != 10 {
+		t.Fatalf("expected exactly 10 slugs in the error, got: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "5 more") {
+		t.Fatalf("error should say how many slugs were left out: %s", result.ForLLM)
 	}
 }
 

@@ -44,14 +44,17 @@ func resolveToolSelection(cfg *config.Config) config.ToolsSelectionConfig {
 // out of the list can still be called by name, and find_tools searches it.
 func applyToolSelection(agent *AgentInstance, defs []providers.ToolDefinition, messages []providers.Message, logTurn bool) []providers.ToolDefinition {
 	all := selection.FromDefinitions(defs, toolAreaForName)
+	message := lastUserMessageText(messages)
+	always := append([]string(nil), agent.ToolSelectionAlways...)
+	always = append(always, skillToolsForTurn(agent, message)...)
 	cfg := selection.Config{
 		Mode:     agent.ToolSelectionMode,
 		MaxTools: agent.ToolSelectionMaxTools,
-		Always:   agent.ToolSelectionAlways,
+		Always:   always,
 		Recent:   recentToolNames(messages, recentToolsWindow),
 		Areas:    agent.ToolSelectionAreas,
 	}
-	picked, stats := selection.Select(lastUserMessageText(messages), all, cfg)
+	picked, stats := selection.Select(message, all, cfg)
 
 	if logTurn {
 		logger.InfoCF("agent", "tool selection", map[string]any{
@@ -64,10 +67,38 @@ func applyToolSelection(agent *AgentInstance, defs []providers.ToolDefinition, m
 			"recent_tools":       cfg.Recent,
 			"active_areas":       cfg.Areas,
 			"max_tools":          cfg.MaxTools,
+			"skills_pinned":      always[len(agent.ToolSelectionAlways):],
 		})
 	}
 
 	return selection.Definitions(picked)
+}
+
+// skillToolsForTurn returns the skill_* tools that must be offered this turn
+// no matter how the message scores them. With an active index the model needs
+// skill_list and skill_view to reuse what it already knows; an empty index
+// still needs skill_list so it can check instead of guessing; and learning
+// intent always brings skill_write.
+//
+// It returns nothing when steering is off or the store is not wired, so the
+// switch restores the plain scoring behaviour.
+func skillToolsForTurn(agent *AgentInstance, message string) []string {
+	if agent == nil || !agent.SkillSteering || agent.ContextBuilder == nil {
+		return nil
+	}
+	store := agent.ContextBuilder.SkillStore()
+	if store == nil {
+		return nil
+	}
+
+	pinned := []string{"skill_list"}
+	if len(agent.ContextBuilder.activeSkillSlugs()) > 0 {
+		pinned = append(pinned, "skill_view")
+	}
+	if DetectSkillLearningIntent(message) {
+		pinned = append(pinned, "skill_write")
+	}
+	return pinned
 }
 
 // recentToolNames returns the distinct tool names the assistant called in the

@@ -29,11 +29,28 @@ The context builder adds a `Learned skills` section with one line per active ski
 
 ```
 ## Learned skills
+
+Skills the agent wrote during earlier work. Use exactly these slugs: informe-itv.
+Call skill_view with one of those slugs when a task matches.
+Do not invent slugs: if a skill you need is not in this list, do not look it up — create it with skill_write.
+
 - informe-itv: Create an ITV expiry report on fleet with dev_report
-Call `skill_view` when a task matches one of these skills.
 ```
 
 Skills that already exist as files (workspace, global or builtin) are not repeated in the index. The body is never injected: only the index costs prompt tokens.
+
+## Steering
+
+Dynamic tool selection keeps a short list per turn, and a skill tool can score zero on a message that does not name it. Measured on a real run, that is exactly how the feature failed: the model called `skill_list`, got an empty index, invented two slugs, got `skill not found` twice, and never called `skill_write`.
+
+`tools.skills.steering` (default `true`) closes that gap:
+
+- With the store wired, `skill_list` is always offered; `skill_view` is added as soon as the index has an active skill, so the model can reuse what it already knows instead of guessing.
+- A learning-intent message (Spanish or English: `aprende`, `guarda`, `crea una skill`, `recuerda cómo`, `procedimiento`, `learn`, `save this`, `skill`...) also forces `skill_write` into the short list for that turn.
+- That turn's system prompt carries a `Learning intent — save the procedure` block that names the exact slug format, the four fields, the prohibition on inventing tool names, and the slugs that already exist (so an update goes through `skill_patch`).
+- `skill_view` on an unknown slug returns the available slugs (up to ten) plus `no inventes slugs`, instead of a bare `skill not found`. `skill_list` always answers with the same `Learned skills (N):` header, including when N is 0.
+
+Set `"steering": false` to go back to plain scoring. The tools stay registered either way; only the reinforcement is turned off.
 
 ## Modes
 
@@ -54,6 +71,7 @@ Skills that already exist as files (workspace, global or builtin) are not repeat
 
 - `enabled`: unset means true. When false, no store is created and the index section disappears.
 - `mode`: `auto` (default) makes new and patched skills active immediately. `propose` stores them with `status = proposed`, keeps them out of the index, and leaves approval for later.
+- `steering`: unset means true. It keeps `skill_list`/`skill_view` in the per-turn short list and forces `skill_write` when the message asks to learn something; false restores plain per-turn scoring. See [Steering](#steering).
 
 ## Why versioning matters
 
