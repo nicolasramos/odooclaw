@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-04
+
+### Added
+
+- Self-improvement system in the core: `skill_write`, `skill_patch`, `skill_view`, `skill_list` and `skill_rollback` over `skills.sqlite`, with version history, rollback, a readable mirror in `workspace/skills/learned/` and a one-line index in the prompt. Modes `auto` and `propose`.
+
+### Fixed
+
+- Generated modules depend on the module that owns the model, so an automation on `sale.order` no longer poisons the registry.
+- `dev_import` emits no `csv`/`os` imports and no `open()`, names the module per content, verifies `rows_found` and treats zero rows as an error.
+- `dev_acl` resolves the group against `ir.model.data`; `dev_automation` defaults the trigger coherently.
+- Tool selection cleans chatter noise, scores full tool names above fragments, adds Spanish intent boosts and leaves nine candidate slots.
+- History is capped at 40 messages without splitting tool call/result pairs.
+- The ledger verifies the artifact before answering applied and resyncs changed module files.
+
 ## [1.2.2] - 2026-11-30
 
 ### Added
