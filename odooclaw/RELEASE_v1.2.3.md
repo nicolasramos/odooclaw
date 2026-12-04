@@ -28,4 +28,4 @@
 
 - `go build ./...`, `go vet ./...` and `go test ./...` green (50 packages).
 - `odooclaw_evolution`: 38 tests per version on a clean database for 16.0, 17.0 and 19.0.
-- Skills system exercised on the staging instance before tagging.
+- Skills tools registered on the staging instance (tools_count 44). Known limitation: a small model may ignore the index and invent slugs; steering is the next iteration.
