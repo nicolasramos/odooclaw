@@ -377,6 +377,9 @@ func DefaultConfig() *Config {
 					MaxSize:    50,
 					TTLSeconds: 300,
 				},
+				SelfImprovement: SkillsSelfImprovementConfig{
+					Mode: "auto",
+				},
 			},
 			MCP: MCPConfig{
 				Enabled: true,

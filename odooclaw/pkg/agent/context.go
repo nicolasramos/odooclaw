@@ -15,6 +15,7 @@ import (
 
 	"github.com/nicolasramos/odooclaw/pkg/browsercopilot"
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	corememory "github.com/nicolasramos/odooclaw/pkg/memory"
 	"github.com/nicolasramos/odooclaw/pkg/providers"
 	"github.com/nicolasramos/odooclaw/pkg/skills"
 )
@@ -22,6 +23,7 @@ import (
 type ContextBuilder struct {
 	workspace           string
 	skillsLoader        *skills.SkillsLoader
+	skillStore          *corememory.SkillStore
 	memory              *MemoryStore
 	knowledge           *KnowledgeStore
 	browser             browserContextResolver
@@ -95,6 +97,20 @@ func (cb *ContextBuilder) SetMaxHistoryMessages(max int) {
 // context builder (NRA-3845).
 func (cb *ContextBuilder) Knowledge() *KnowledgeStore {
 	return cb.knowledge
+}
+
+// SetSkillStore attaches the learned-skill store. The system prompt then
+// carries a one-line index of the active learned skills, and the store is
+// shared with the skill_* tools.
+func (cb *ContextBuilder) SetSkillStore(store *corememory.SkillStore) {
+	cb.skillStore = store
+	cb.InvalidateCache()
+}
+
+// SkillStore returns the attached learned-skill store, or nil when the
+// self-improvement feature is disabled.
+func (cb *ContextBuilder) SkillStore() *corememory.SkillStore {
+	return cb.skillStore
 }
 
 // SetModel records the agent model name. Small local fine-tuned models
@@ -239,6 +255,11 @@ The following skills extend your capabilities. To use a skill, read its SKILL.md
 %s`, skillsSummary))
 	}
 
+	// Learned skills - index only; the body is loaded with skill_view.
+	if learnedSkills := cb.buildLearnedSkillsSection(); learnedSkills != "" {
+		parts = append(parts, learnedSkills)
+	}
+
 	// Memory context
 	memoryContext := cb.memory.GetMemoryContext()
 	if memoryContext != "" {
@@ -253,6 +274,49 @@ The following skills extend your capabilities. To use a skill, read its SKILL.md
 
 	// Join with "---" separator
 	return strings.Join(parts, "\n\n---\n\n")
+}
+
+// buildLearnedSkillsSection renders the index of active learned skills as
+// "- slug: description" lines. Skills whose slug is already a file-backed
+// skill (workspace, global or builtin) are skipped to avoid listing the same
+// skill twice under different sources. Proposed skills stay invisible: that
+// is what propose mode is for.
+func (cb *ContextBuilder) buildLearnedSkillsSection() string {
+	if cb.skillStore == nil {
+		return ""
+	}
+
+	learnedSkills, err := cb.skillStore.List(corememory.SkillStatusActive)
+	if err != nil {
+		logger.WarnCF("agent", "Failed to list learned skills for the prompt",
+			map[string]any{"error": err.Error()})
+		return ""
+	}
+	if len(learnedSkills) == 0 {
+		return ""
+	}
+
+	fileSkills := make(map[string]struct{})
+	if cb.skillsLoader != nil {
+		for _, info := range cb.skillsLoader.ListSkills() {
+			fileSkills[info.Name] = struct{}{}
+		}
+	}
+
+	lines := make([]string, 0, len(learnedSkills))
+	for _, skill := range learnedSkills {
+		if _, duplicated := fileSkills[skill.Slug]; duplicated {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s: %s", skill.Slug, skill.Description))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+
+	return "# Learned skills\n\n" +
+		"Skills the agent wrote during earlier work. Call skill_view with the slug when a task matches one of them.\n\n" +
+		strings.Join(lines, "\n")
 }
 
 // BuildSystemPromptWithCache returns the cached system prompt if available

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"github.com/caarlos0/env/v11"
@@ -814,9 +815,36 @@ type ToolsSelectionConfig struct {
 }
 
 type SkillsToolsConfig struct {
-	Registries            SkillsRegistriesConfig `json:"registries"`
-	MaxConcurrentSearches int                    `json:"max_concurrent_searches" env:"ODOOCLAW_SKILLS_MAX_CONCURRENT_SEARCHES"`
-	SearchCache           SearchCacheConfig      `json:"search_cache"`
+	Registries            SkillsRegistriesConfig      `json:"registries"`
+	MaxConcurrentSearches int                         `json:"max_concurrent_searches" env:"ODOOCLAW_SKILLS_MAX_CONCURRENT_SEARCHES"`
+	SearchCache           SearchCacheConfig           `json:"search_cache"`
+	SelfImprovement       SkillsSelfImprovementConfig `json:"self_improvement"`
+}
+
+// SkillsSelfImprovementConfig controls the learned-skill store: the agent can
+// write, patch, list, view and roll back its own skills during work.
+type SkillsSelfImprovementConfig struct {
+	// Enabled turns the skill_* tools and the "Learned skills" prompt index
+	// on. Unset means enabled, the product default.
+	Enabled *bool `json:"enabled,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_ENABLED"`
+	// Mode is "auto" (default: writes are active immediately) or "propose"
+	// (new skills and patches are stored as proposed and stay out of the
+	// prompt index until promoted).
+	Mode string `json:"mode" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_MODE"`
+}
+
+// IsEnabled reports the effective self-improvement switch.
+func (c SkillsSelfImprovementConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// EffectiveMode returns "auto" or "propose"; anything else falls back to
+// "auto" so a typo never blocks learning silently.
+func (c SkillsSelfImprovementConfig) EffectiveMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.Mode), "propose") {
+		return "propose"
+	}
+	return "auto"
 }
 
 type SearchCacheConfig struct {

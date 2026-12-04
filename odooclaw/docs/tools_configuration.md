@@ -312,6 +312,47 @@ The skills tool configures skill discovery and installation via registries like 
 }
 ```
 
+### Learned Skills (Self-Improvement)
+
+The agent can write its own skills while it works: a procedure it just figured
+out becomes a versioned document it can load in a later task. Learned skills
+are stored in `<workspace>/memory/skills.sqlite` (source of truth, with
+version history) and mirrored to
+`<workspace>/skills/learned/<slug>/SKILL.md` so they are also readable files.
+The system prompt only carries a one-line index (`- slug: description`) under
+`Learned skills`; the body is loaded on demand with `skill_view`. Durable
+facts still belong to memory, not to skills.
+
+| Config                       | Type   | Default | Description                                                                                   |
+| ---------------------------- | ------ | ------- | --------------------------------------------------------------------------------------------- |
+| `self_improvement.enabled`   | bool   | true    | Registers the `skill_*` tools and injects the learned-skills index.                            |
+| `self_improvement.mode`      | string | `auto`  | `auto` publishes writes immediately; `propose` stores them as `proposed`, outside the index.  |
+
+| Tool             | Arguments                              | Behaviour                                                                    |
+| ---------------- | -------------------------------------- | ---------------------------------------------------------------------------- |
+| `skill_write`    | `slug`, `name`, `description`, `body`  | Creates version 1. Rejects duplicates, invalid slugs and descriptions > 60 chars. |
+| `skill_patch`    | `slug`, `body?`, `description?`        | Bumps the version and keeps the previous snapshot.                            |
+| `skill_view`     | `slug`                                 | Returns the full body and records a usage.                                    |
+| `skill_list`     | none                                   | Index of active learned skills.                                               |
+| `skill_rollback` | `slug`, `version`                      | Restores an earlier body as a new version; history is append-only.            |
+
+Slugs must match `^[a-z0-9][a-z0-9-]{2,63}$`. In `propose` mode writes still
+land in the store, but new skills and patches stay `proposed` and are hidden
+from the prompt index and `skill_list` until their status is set to `active`.
+
+```json
+{
+  "tools": {
+    "skills": {
+      "self_improvement": {
+        "enabled": true,
+        "mode": "auto"
+      }
+    }
+  }
+}
+```
+
 ## Environment Variables
 
 All configuration options can be overridden via environment variables with the format `ODOOCLAW_TOOLS_<SECTION>_<KEY>`:
