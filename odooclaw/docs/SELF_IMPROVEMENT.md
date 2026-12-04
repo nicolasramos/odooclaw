@@ -22,6 +22,7 @@ The self-improvement system is the second one. It follows the same logic as Herm
 | `skill_view` | `slug` | Returns the full body and records usage. |
 | `skill_list` | none | Returns the active index only. |
 | `skill_rollback` | `slug`, `version` | Restores that body as a new version. History is append-only. |
+| `session_close` | `subject`, `agreements`, `ids`, `procedure` | Writes the close record and proposes a skill when the procedure can be run again. |
 
 ## Prompt index
 
@@ -72,6 +73,37 @@ Set `"steering": false` to go back to plain scoring. The tools stay registered e
 - `enabled`: unset means true. When false, no store is created and the index section disappears.
 - `mode`: `auto` (default) makes new and patched skills active immediately. `propose` stores them with `status = proposed`, keeps them out of the index, and leaves approval for later.
 - `steering`: unset means true. It keeps `skill_list`/`skill_view` in the per-turn short list and forces `skill_write` when the message asks to learn something; false restores plain per-turn scoring. See [Steering](#steering).
+- `promote_on_session_close`: unset means true. It lets `session_close` propose a skill from a finished session. False writes the close record and nothing else. See [Session close and promotion](#session-close-and-promotion).
+
+## Session close and promotion
+
+A skill the agent writes while it works is a skill it remembered to write. Most procedures are discovered *after* the work is done, when nothing is left to prompt the model, and until now there was no path from a finished session to a new skill.
+
+`session_close` is that path. The model calls it when a piece of work ends and hands over four things:
+
+```json
+{
+  "subject": "Reconcile bank statement lines",
+  "agreements": ["Only matched lines are auto-reconciled"],
+  "ids": ["account.bank.statement/88"],
+  "procedure": ["Open the statement", "Match lines by reference", "Validate the statement"]
+}
+```
+
+The close then happens in two ordered steps:
+
+1. **The close record** — what was agreed, the ids touched and the procedure — is written into the structured session memory (`<workspace>/memory/session/<key>.json`) together with a generated summary. This is written first and survives everything else: a failed or disabled promotion still leaves a closed session with a summary.
+2. **The promotion** — if the procedure is repeatable, the close becomes a skill with `status = proposed`, so `skill_list` and the prompt index do not show it. A human (or a later tool call) flips it to `active` to publish it.
+
+The outcome of step two is appended to the close record, including when nothing was proposed, so a session that left no skill says why.
+
+Three rules are deliberate:
+
+- **Repeatability is a deterministic rule, not a model vote.** A procedure is repeatable when the close documents at least two ordered, non-empty steps. The model decides the content; the code decides whether that content is a procedure at all.
+- **A promotion never publishes.** New slugs are created as `proposed` regardless of `mode`. An existing slug is patched instead of duplicated, and the patch keeps the status the skill already had — closing a chat must not demote a live skill out of the index.
+- **The slug comes from the subject.** It is folded the same way the store validates it (lowercase ASCII alphanumerics and dashes), so "Creación de una posición fiscal" and "Creacion de una posicion fiscal" land on one slug instead of two.
+
+Switch it off with `"promote_on_session_close": false` and a close records the summary and states that promotion was disabled.
 
 ## Why versioning matters
 

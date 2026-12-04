@@ -327,6 +327,7 @@ facts still belong to memory, not to skills.
 | ---------------------------- | ------ | ------- | --------------------------------------------------------------------------------------------- |
 | `self_improvement.enabled`   | bool   | true    | Registers the `skill_*` tools and injects the learned-skills index.                            |
 | `self_improvement.mode`      | string | `auto`  | `auto` publishes writes immediately; `propose` stores them as `proposed`, outside the index.  |
+| `self_improvement.promote_on_session_close` | bool | true | Lets `session_close` propose a skill when the closed session documented a repeatable procedure. |
 
 | Tool             | Arguments                              | Behaviour                                                                    |
 | ---------------- | -------------------------------------- | ---------------------------------------------------------------------------- |
@@ -335,6 +336,7 @@ facts still belong to memory, not to skills.
 | `skill_view`     | `slug`                                 | Returns the full body and records a usage.                                    |
 | `skill_list`     | none                                   | Index of active learned skills.                                               |
 | `skill_rollback` | `slug`, `version`                      | Restores an earlier body as a new version; history is append-only.            |
+| `session_close`  | `subject`, `agreements?`, `ids?`, `procedure?` | Writes the close record (agreements, ids touched, procedure) into the session memory and proposes a `proposed` skill when the procedure has two or more ordered steps. |
 
 Slugs must match `^[a-z0-9][a-z0-9-]{2,63}$`. In `propose` mode writes still
 land in the store, but new skills and patches stay `proposed` and are hidden

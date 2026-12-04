@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Session close and skill promotion: `session_close` records what was agreed, the ids touched and the procedure followed, and proposes a learned skill in `proposed` status when that procedure is repeatable. An existing slug is patched instead of duplicated. Governed by `tools.skills.self_improvement.promote_on_session_close` (default true).
+
 ## [1.2.4] - 2026-12-04
 
 ### Fixed
