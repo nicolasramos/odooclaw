@@ -1,0 +1,328 @@
+package memory
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestSkillStore(t *testing.T) (*SkillStore, string) {
+	t.Helper()
+	workspace := t.TempDir()
+	store := NewSkillStore(workspace)
+	if store.initErr != nil {
+		t.Fatalf("init skill store: %v", store.initErr)
+	}
+	return store, workspace
+}
+
+func TestSkillStoreCreatePersistsAndMirrors(t *testing.T) {
+	store, workspace := newTestSkillStore(t)
+
+	skill, err := store.Create(
+		"odoo-invoice-rounding",
+		"Invoice rounding",
+		"Handle Odoo invoice rounding differences",
+		"# Procedure\n\nUse the rounding account.",
+		SkillStatusActive,
+	)
+	if err != nil {
+		t.Fatalf("create skill: %v", err)
+	}
+	if skill.Version != 1 || skill.Status != SkillStatusActive {
+		t.Fatalf("unexpected skill header: %+v", skill)
+	}
+
+	if _, err := os.Stat(store.DBPath()); err != nil {
+		t.Fatalf("expected skills db to exist: %v", err)
+	}
+
+	mirror := filepath.Join(workspace, "skills", "learned", "odoo-invoice-rounding", "SKILL.md")
+	raw, err := os.ReadFile(mirror)
+	if err != nil {
+		t.Fatalf("expected SKILL.md mirror: %v", err)
+	}
+	content := string(raw)
+	for _, want := range []string{
+		"---\n",
+		"name: 'Invoice rounding'\n",
+		"description: 'Handle Odoo invoice rounding differences'\n",
+		"version: 1\n",
+		"Use the rounding account.",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("mirror missing %q:\n%s", want, content)
+		}
+	}
+
+	got, err := store.Get("odoo-invoice-rounding")
+	if err != nil {
+		t.Fatalf("get skill: %v", err)
+	}
+	if got.Body != "# Procedure\n\nUse the rounding account." {
+		t.Fatalf("unexpected body: %q", got.Body)
+	}
+	if got.Description != "Handle Odoo invoice rounding differences" {
+		t.Fatalf("unexpected description: %q", got.Description)
+	}
+}
+
+func TestSkillStoreCreateDuplicate(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("dup-skill", "Dup", "first", "body one", SkillStatusActive); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	_, err := store.Create("dup-skill", "Dup", "second", "body two", SkillStatusActive)
+	if !errors.Is(err, ErrSkillExists) {
+		t.Fatalf("expected ErrSkillExists, got %v", err)
+	}
+
+	got, err := store.Get("dup-skill")
+	if err != nil {
+		t.Fatalf("get skill: %v", err)
+	}
+	if got.Body != "body one" || got.Description != "first" {
+		t.Fatalf("duplicate create overwrote the skill: %+v", got)
+	}
+}
+
+func TestSkillStoreInvalidSlug(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	cases := []string{
+		"",
+		"ab",
+		"AB",
+		"-abc",
+		"a b c",
+		"skill_underscore",
+		strings.Repeat("a", 65),
+	}
+	for _, slug := range cases {
+		t.Run(slug, func(t *testing.T) {
+			_, err := store.Create(slug, "Name", "description", "body", SkillStatusActive)
+			if !errors.Is(err, ErrInvalidSkillSlug) {
+				t.Fatalf("expected ErrInvalidSkillSlug for %q, got %v", slug, err)
+			}
+		})
+	}
+}
+
+func TestSkillStoreRejectsLongDescriptionAndEmptyBody(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("long-desc", "Name", strings.Repeat("x", 61), "body", SkillStatusActive); err == nil {
+		t.Fatal("expected description length error")
+	}
+	if _, err := store.Create("empty-body", "Name", "short", "   ", SkillStatusActive); err == nil {
+		t.Fatal("expected empty body error")
+	}
+}
+
+func TestSkillStoreUpdateBumpsVersionAndKeepsHistory(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("versioned-skill", "Versioned", "first description", "body v1", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	newBody := "body v2"
+	updated, err := store.Update("versioned-skill", SkillPatch{Body: &newBody})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Version != 2 || updated.Body != "body v2" || updated.Description != "first description" {
+		t.Fatalf("unexpected update result: %+v", updated)
+	}
+
+	newDescription := "second description"
+	updated, err = store.Update("versioned-skill", SkillPatch{Description: &newDescription})
+	if err != nil {
+		t.Fatalf("update description: %v", err)
+	}
+	if updated.Version != 3 || updated.Description != "second description" || updated.Body != "body v2" {
+		t.Fatalf("unexpected second update: %+v", updated)
+	}
+
+	versions, err := store.ListVersions("versioned-skill")
+	if err != nil {
+		t.Fatalf("list versions: %v", err)
+	}
+	if len(versions) != 3 {
+		t.Fatalf("expected 3 versions, got %d", len(versions))
+	}
+	if versions[0].Body != "body v1" {
+		t.Fatalf("version 1 body was not preserved: %+v", versions[0])
+	}
+	if versions[2].Version != 3 || versions[2].Description != "second description" {
+		t.Fatalf("version 3 snapshot wrong: %+v", versions[2])
+	}
+}
+
+func TestSkillStorePatchMissingSkill(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	body := "body"
+	_, err := store.Update("missing-skill", SkillPatch{Body: &body})
+	if !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("expected ErrSkillNotFound, got %v", err)
+	}
+}
+
+func TestSkillStoreUpdateRequiresAField(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("needs-patch", "Needs", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Update("needs-patch", SkillPatch{}); err == nil {
+		t.Fatal("expected error for empty patch")
+	}
+}
+
+func TestSkillStoreListFiltersStatusAndIsOrdered(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("beta-skill", "Beta", "beta description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create beta: %v", err)
+	}
+	if _, err := store.Create("alpha-skill", "Alpha", "alpha description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create alpha: %v", err)
+	}
+	if _, err := store.Create("gamma-skill", "Gamma", "gamma description", "body", SkillStatusProposed); err != nil {
+		t.Fatalf("create gamma: %v", err)
+	}
+
+	active, err := store.List(SkillStatusActive)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("expected 2 active skills, got %d", len(active))
+	}
+	if active[0].Slug != "alpha-skill" || active[1].Slug != "beta-skill" {
+		t.Fatalf("expected slug ordering, got %q, %q", active[0].Slug, active[1].Slug)
+	}
+	if active[0].Body != "" {
+		t.Fatalf("list should not load bodies, got %q", active[0].Body)
+	}
+
+	proposed, err := store.List(SkillStatusProposed)
+	if err != nil {
+		t.Fatalf("list proposed: %v", err)
+	}
+	if len(proposed) != 1 || proposed[0].Slug != "gamma-skill" {
+		t.Fatalf("unexpected proposed list: %+v", proposed)
+	}
+
+	all, err := store.List("")
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("expected 3 skills with empty status, got %d", len(all))
+	}
+}
+
+func TestSkillStoreRollbackRestoresAsNewVersion(t *testing.T) {
+	store, workspace := newTestSkillStore(t)
+
+	if _, err := store.Create("rollback-skill", "Rollback", "first", "body v1", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	v2 := "body v2"
+	if _, err := store.Update("rollback-skill", SkillPatch{Body: &v2}); err != nil {
+		t.Fatalf("update v2: %v", err)
+	}
+	v3 := "body v3"
+	if _, err := store.Update("rollback-skill", SkillPatch{Body: &v3}); err != nil {
+		t.Fatalf("update v3: %v", err)
+	}
+
+	restored, err := store.Rollback("rollback-skill", 1)
+	if err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if restored.Version != 4 {
+		t.Fatalf("expected version 4 after rollback, got %d", restored.Version)
+	}
+	if restored.Body != "body v1" {
+		t.Fatalf("expected body v1 restored, got %q", restored.Body)
+	}
+
+	mirror, err := os.ReadFile(filepath.Join(workspace, "skills", "learned", "rollback-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read mirror: %v", err)
+	}
+	if !strings.Contains(string(mirror), "version: 4") || !strings.Contains(string(mirror), "body v1") {
+		t.Fatalf("mirror was not refreshed after rollback:\n%s", string(mirror))
+	}
+
+	versions, err := store.ListVersions("rollback-skill")
+	if err != nil {
+		t.Fatalf("list versions: %v", err)
+	}
+	if len(versions) != 4 || versions[3].Body != "body v1" {
+		t.Fatalf("unexpected history after rollback: %+v", versions)
+	}
+}
+
+func TestSkillStoreRollbackUnknownVersion(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("rollback-skill", "Rollback", "first", "body v1", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Rollback("rollback-skill", 9); !errors.Is(err, ErrSkillVersionNotFound) {
+		t.Fatalf("expected ErrSkillVersionNotFound, got %v", err)
+	}
+	if _, err := store.Rollback("missing-skill", 1); !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("expected ErrSkillNotFound, got %v", err)
+	}
+}
+
+func TestSkillStoreTouchUsage(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("used-skill", "Used", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := store.TouchUsage("used-skill"); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	if err := store.TouchUsage("used-skill"); err != nil {
+		t.Fatalf("second touch: %v", err)
+	}
+
+	got, err := store.Get("used-skill")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.UsageCount != 2 || got.LastUsedAt == 0 {
+		t.Fatalf("usage counters not updated: %+v", got)
+	}
+
+	if err := store.TouchUsage("missing-skill"); !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("expected ErrSkillNotFound, got %v", err)
+	}
+}
+
+func TestSkillStoreReopensExistingDatabase(t *testing.T) {
+	workspace := t.TempDir()
+	first := NewSkillStore(workspace)
+	if _, err := first.Create("persisted-skill", "Persisted", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	second := NewSkillStore(workspace)
+	got, err := second.Get("persisted-skill")
+	if err != nil {
+		t.Fatalf("get after reopen: %v", err)
+	}
+	if got.Version != 1 || got.Body != "body" {
+		t.Fatalf("unexpected reopened skill: %+v", got)
+	}
+}

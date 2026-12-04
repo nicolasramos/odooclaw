@@ -446,6 +446,10 @@
           "skills_path": "/api/v1/skills",
           "download_path": "/api/v1/download"
         }
+      },
+      "self_improvement": {
+        "enabled": true,
+        "mode": "auto"
       }
     }
   },

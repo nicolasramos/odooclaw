@@ -18,6 +18,12 @@ Historical database path:
 ~/.odooclaw/workspace/memory/historical.sqlite
 ```
 
+Learned skills database path:
+
+```text
+~/.odooclaw/workspace/memory/skills.sqlite
+```
+
 This lives alongside the existing markdown memory files.
 
 ## Indexed Sources

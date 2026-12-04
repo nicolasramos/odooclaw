@@ -10,6 +10,7 @@ import (
 
 	"github.com/nicolasramos/odooclaw/pkg/config"
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	corememory "github.com/nicolasramos/odooclaw/pkg/memory"
 	"github.com/nicolasramos/odooclaw/pkg/providers"
 	"github.com/nicolasramos/odooclaw/pkg/routing"
 	"github.com/nicolasramos/odooclaw/pkg/session"
@@ -127,6 +128,20 @@ func NewAgentInstance(
 	// user. Register knowledge_add as a core tool and attach the retrieval
 	// engine to the registry so tool selection can use KB-driven relevance.
 	toolsRegistry.Register(tools.NewKnowledgeAddTool(contextBuilder.Knowledge()))
+
+	// Self-improvement: the agent writes its own skills during work. The
+	// store is shared with the context builder so the prompt index and the
+	// skill_* tools always see the same rows.
+	if cfg.Tools.Skills.SelfImprovement.IsEnabled() {
+		skillStore := corememory.NewSkillStore(workspace)
+		contextBuilder.SetSkillStore(skillStore)
+		skillMode := cfg.Tools.Skills.SelfImprovement.EffectiveMode()
+		toolsRegistry.Register(tools.NewSkillWriteTool(skillStore, skillMode))
+		toolsRegistry.Register(tools.NewSkillPatchTool(skillStore, skillMode))
+		toolsRegistry.Register(tools.NewSkillViewTool(skillStore))
+		toolsRegistry.Register(tools.NewSkillListTool(skillStore))
+		toolsRegistry.Register(tools.NewSkillRollbackTool(skillStore))
+	}
 	// OdooClaw Live: dev_* tools act on the Odoo instance bound to this channel.
 	// The Odoo module owns validation, permissions and the change ledger.
 	if cfg != nil && cfg.Channels.Odoo.Enabled {
