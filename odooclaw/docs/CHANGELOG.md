@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-04
+
+### Fixed
+
+- Skills steering: `skill_list` every turn, `skill_view` when there are active skills, `skill_write` pinned on a learning request, exact slugs in the prompt index and available slugs on a failed `skill_view`. New `tools.skills.steering` (default true).
+
 ## [1.2.3] - 2026-12-04
 
 ### Added
