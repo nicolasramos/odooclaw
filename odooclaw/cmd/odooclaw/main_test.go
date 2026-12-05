@@ -40,6 +40,7 @@ func TestNewOdooclawCommand(t *testing.T) {
 		"knowledge",
 		"migrate",
 		"onboard",
+		"session",
 		"skills",
 		"status",
 		"version",
