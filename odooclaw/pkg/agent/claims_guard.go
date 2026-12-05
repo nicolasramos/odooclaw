@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	"github.com/nicolasramos/odooclaw/pkg/providers"
 )
 
 // The claims guard enforces one product rule: the bot never tells the user it
@@ -23,6 +24,13 @@ import (
 // claimsGuardNote closes a message that claims work the run never did and
 // offers no tool error to explain why.
 const claimsGuardNote = "Nota: no se ha aplicado ningun cambio; el motor rechazo la peticion."
+
+// rollbackGuardNote is the rollback counterpart of claimsGuardNote.
+const rollbackGuardNote = "Nota: no se ha revertido ningun cambio; el ledger no lo confirma."
+
+// rollbackStateApplied is used when the ledger confirms the apply but no
+// rollback: the truthful message says exactly that.
+const rollbackStateApplied = "el ledger registra el cambio como aplicado y no consta un rollback confirmado"
 
 // maxReasonRunes caps the tool error copied into the corrected message.
 const maxReasonRunes = 400
@@ -47,6 +55,29 @@ type claimsFix struct {
 }
 
 var (
+	// rollbackClaimPatterns match statements that a change was rolled back,
+	// in Spanish and English. Same participle rationale as claimPatterns.
+	rollbackClaimPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\b(he|hemos) (revertido|reversionado)\b`),
+		regexp.MustCompile(`\bse ha (revertido|reversionado)\b`),
+		regexp.MustCompile(`\b(quedo|quedó) (revertido|reversionado)\b`),
+		regexp.MustCompile(`\brevert[ií]\b`),
+		regexp.MustCompile(`\brevertido\b`),
+		regexp.MustCompile(`\bi (rolled back|reverted)\b`),
+		regexp.MustCompile(`\b(has|have) been (rolled back|reverted)\b`),
+		regexp.MustCompile(`\bwas (rolled back|reverted)\b`),
+	}
+
+	// rollbackDenialPatterns mark an answer that already says nothing was
+	// rolled back. Same denial-wins rule as denialPatterns.
+	rollbackDenialPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\bno se ha (revertido|reversionado)\b`),
+		regexp.MustCompile(`\bno he (revertido|reversionado)\b`),
+		regexp.MustCompile(`\bsin (revertir|reversionar)\b`),
+		regexp.MustCompile(`\b(not|never|wasn't|was not|isn't|is not|has not been|had not been) (been )?(rolled back|reverted)\b`),
+		regexp.MustCompile(`\b(did|didn't|did not) (revert|roll back|rollback)\b`),
+	}
+
 	// claimPatterns match statements that a change was created, applied or
 	// installed, in Spanish and English. Participles are included because the
 	// models write "vista creada" as often as "he creado".
@@ -74,22 +105,59 @@ var (
 )
 
 // applyClaimsGuard checks a final answer against the run's tool outcomes.
-// It returns the content unchanged when the run applied a change, when the
-// answer claims nothing, or when the answer already says nothing was applied.
-// Otherwise it returns a truthful replacement (last tool error as the reason)
-// or the original answer with the closing note.
+// It returns the content unchanged when every claim the answer makes (apply,
+// rollback) is confirmed by the ledger, when the answer claims nothing, or
+// when it already denies what it did not do. Otherwise it returns a truthful
+// replacement (the ledger error as the reason) or the original answer with
+// the closing note.
 func applyClaimsGuard(content string, outcomes []toolOutcome) (string, *claimsFix) {
-	if !claimsApplication(content) {
+	return applyClaimsGuardWithHistory(content, outcomes, nil)
+}
+
+// applyClaimsGuardWithHistory is applyClaimsGuard with the session history
+// added. A turn that cites the session state ("el cambio ya esta aplicado")
+// states a fact the ledger confirmed in an earlier turn: when this run did
+// nothing at the ledger, the session's confirmed states back the claim, and
+// the guard must not append a false "no se ha aplicado" that would contradict
+// the ledger. A run that tried and failed is still corrected by its own
+// error, whatever the session holds.
+func applyClaimsGuardWithHistory(
+	content string,
+	outcomes []toolOutcome,
+	history []providers.Message,
+) (string, *claimsFix) {
+	wantApply := claimsApplication(content)
+	wantRollback := claimsRollback(content)
+	if !wantApply && !wantRollback {
 		return content, nil
 	}
-	applied, reason := devRunApplied(outcomes)
-	if applied {
-		return content, nil
+	applied, applyReason := devRunApplied(outcomes)
+	rolledBack, rollbackReason := devRunRolledBack(outcomes)
+	runHasDev := devRunHasActivity(outcomes)
+	sessApplied, sessRolledBack := ledgerStateFromHistory(history)
+
+	if wantApply && !applied {
+		if applyReason != "" {
+			return claimsCorrection(applyReason), &claimsFix{Reason: applyReason}
+		}
+		if runHasDev || !sessApplied {
+			return content + "\n\n" + claimsGuardNote, &claimsFix{Annotated: true}
+		}
+		// Pure state citation backed by the session ledger: keep it.
 	}
-	if reason == "" {
-		return content + "\n\n" + claimsGuardNote, &claimsFix{Annotated: true}
+	if wantRollback && !rolledBack {
+		if rollbackReason != "" {
+			return rollbackCorrection(rollbackReason), &claimsFix{Reason: rollbackReason}
+		}
+		if !runHasDev && sessRolledBack {
+			// Pure state citation backed by the session ledger: keep it.
+		} else if !applied && !sessApplied {
+			return content + "\n\n" + rollbackGuardNote, &claimsFix{Annotated: true}
+		} else {
+			return rollbackCorrection(rollbackStateApplied), &claimsFix{Reason: rollbackStateApplied}
+		}
 	}
-	return claimsCorrection(reason), &claimsFix{Reason: reason}
+	return content, nil
 }
 
 // guardFinalClaims runs the guard on the answer about to be delivered and
@@ -103,7 +171,14 @@ func (al *AgentLoop) guardFinalClaims(
 	if !al.claimsGuardEnabled() {
 		return content
 	}
-	guarded, fix := applyClaimsGuard(content, outcomes)
+	// The session history carries the ledger states confirmed in earlier
+	// turns; a state citation this run did not produce must not be rewritten
+	// into a contradiction of what the ledger really holds.
+	var history []providers.Message
+	if agent != nil && agent.Sessions != nil {
+		history = agent.Sessions.GetHistory(opts.SessionKey)
+	}
+	guarded, fix := applyClaimsGuardWithHistory(content, outcomes, history)
 	if fix == nil {
 		return content
 	}
@@ -129,6 +204,26 @@ func (al *AgentLoop) claimsGuardEnabled() bool {
 		return true
 	}
 	return al.cfg.Tools.Claims.Enabled()
+}
+
+// claimsRollback reports whether the answer asserts that a change was rolled
+// back and is not already a denial. Same denial-wins rule as claimsApplication.
+func claimsRollback(content string) bool {
+	text := strings.ToLower(content)
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	for _, denial := range rollbackDenialPatterns {
+		if denial.MatchString(text) {
+			return false
+		}
+	}
+	for _, claim := range rollbackClaimPatterns {
+		if claim.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 // claimsApplication reports whether the answer asserts that a change was made
@@ -173,6 +268,62 @@ func devRunApplied(outcomes []toolOutcome) (applied bool, reason string) {
 	return applied, reason
 }
 
+// devRunRolledBack reports whether the ledger confirmed a rollback in the run
+// and, when it did not, the last error a dev tool returned. The confirmation
+// is the rolled_back status the ledger writes back (dev_rollback returns it
+// directly; dev_apply_change echoes it when the change was already rolled
+// back), so the answer is built from the ledger result, never from the model.
+func devRunRolledBack(outcomes []toolOutcome) (rolledBack bool, reason string) {
+	for _, out := range outcomes {
+		if !isDevToolName(out.Name) {
+			continue
+		}
+		if out.IsError {
+			if text := condenseReason(out.Content); text != "" {
+				reason = text
+			}
+			continue
+		}
+		if payloadMarksRolledBack(out.Content) {
+			rolledBack = true
+		}
+	}
+	return rolledBack, reason
+}
+
+// devRunHasActivity reports whether any dev tool ran in the run, success or
+// failure. It separates "the run touched the ledger" from "this turn only
+// cited the session state".
+func devRunHasActivity(outcomes []toolOutcome) bool {
+	for _, out := range outcomes {
+		if isDevToolName(out.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerStateFromHistory reads the confirmed ledger states out of the
+// session history. Only tool results count — they are the ledger's own
+// words, not the model's — and the markers are the ones the dev tools write
+// back: the JSON status of dev_apply_change and dev_rollback (matched
+// space-free so MarshalIndent does not matter) and the text form of dev_diff.
+func ledgerStateFromHistory(history []providers.Message) (applied, rolledBack bool) {
+	for _, msg := range history {
+		if msg.Role != "tool" || msg.Content == "" {
+			continue
+		}
+		compact := strings.ReplaceAll(msg.Content, " ", "")
+		if strings.Contains(compact, `"status":"applied"`) || strings.Contains(compact, "status=applied") {
+			applied = true
+		}
+		if strings.Contains(compact, `"status":"rolled_back"`) || strings.Contains(compact, "status=rolled_back") {
+			rolledBack = true
+		}
+	}
+	return applied, rolledBack
+}
+
 func isDevToolName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "dev_")
 }
@@ -188,6 +339,38 @@ func payloadMarksApplied(content string) bool {
 		return false
 	}
 	return jsonMarksApplied(payload)
+}
+
+// payloadMarksRolledBack looks for the ledger's rolled_back marker in a dev
+// tool payload. Same recursive scan as payloadMarksApplied: dev_rollback
+// returns the status at top level, dev_apply_change echoes it inside detail.
+func payloadMarksRolledBack(content string) bool {
+	var payload any
+	if err := json.Unmarshal([]byte(content), &payload); err != nil {
+		return false
+	}
+	return jsonMarksRolledBack(payload)
+}
+
+func jsonMarksRolledBack(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if status, ok := v["status"].(string); ok && strings.EqualFold(status, "rolled_back") {
+			return true
+		}
+		for _, nested := range v {
+			if jsonMarksRolledBack(nested) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if jsonMarksRolledBack(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func jsonMarksApplied(value any) bool {
@@ -219,6 +402,17 @@ func jsonMarksApplied(value any) bool {
 func claimsCorrection(reason string) string {
 	return fmt.Sprintf(
 		"No se ha aplicado ningun cambio.\nMotivo: %s\nSi quieres, lo preparo otra vez y lo aplico cuando pase la validacion.",
+		reason,
+	)
+}
+
+// rollbackCorrection builds the replacement message for an unconfirmed
+// rollback: it states plainly that nothing was reverted and why, using the
+// ledger error as the reason. Same shape as claimsCorrection so the two
+// truths read the same in the chatter.
+func rollbackCorrection(reason string) string {
+	return fmt.Sprintf(
+		"No se ha revertido ningun cambio.\nMotivo: %s\nSi quieres, lo intento otra vez cuando el cambio este en estado reversible.",
 		reason,
 	)
 }
