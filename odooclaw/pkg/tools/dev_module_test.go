@@ -114,6 +114,24 @@ func newDevModuleServerRows(t *testing.T, rows int) (*DevClient, *devModuleRecor
 		}
 		recorder.add(devModuleCall{Path: r.URL.Path, Params: req.Params})
 		switch r.URL.Path {
+		case "/odooclaw_evolution/api/context":
+			// The composite builder reads the base view to inherit it; the
+			// fake serves the same arches dev_view's fake serves, so the
+			// xpath assertions are shared between the two tools.
+			viewType, _ := req.Params["view_type"].(string)
+			xmlid, arch := "sale.view_order_tree", `<list create="false"><field name="name"/><field name="partner_id"/></list>`
+			switch viewType {
+			case "form":
+				xmlid, arch = "sale.view_order_form", `<form><sheet><group name="main"><field name="partner_id"/></group></sheet></form>`
+			case "kanban":
+				xmlid, arch = "crm.crm_case_kanban_view_leads", `<kanban><templates><t t-name="card"><div class="o_kanban_record_body"><field name="name"/></div></t></templates></kanban>`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"model": req.Params["model"], "view_type": viewType,
+					"view_id": 121, "view_xmlid": xmlid, "arch": arch,
+				},
+			})
 		case "/odooclaw_evolution/api/fields":
 			model, _ := req.Params["model"].(string)
 			out := map[string]any{}

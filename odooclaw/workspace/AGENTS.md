@@ -86,10 +86,31 @@ builders below take parameters only: they render an Odoo module and propose it
 to the change ledger with `kind=module` and `payload {name, files}`. Never write
 the module files yourself and never call `dev_propose_change` for one of them.
 
-Every generated module is `oc_*`, version `18.0.1.0.0`, license `LGPL-3`, and
-carries its own `__manifest__.py`, so it installs and uninstalls on its own. A
-field name, a model or a group the tool cannot resolve is reported with the
-closest real names and nothing is proposed.
+Every generated module is `oc_*`, license `LGPL-3`, and carries its own
+`__manifest__.py`, so it installs and uninstalls on its own. Its manifest
+version is the target Odoo series plus `1.0.0` (default `18.0`): the session
+can declare the target with `ODOOCLAW_ODOO_VERSION`, and a single request can
+override it with `target_version` (e.g. `"17.0"`). A field name, a model or a
+group the tool cannot resolve is reported with the closest real names and
+nothing is proposed.
+
+A model whose owner module is not in the dependency map is refused before
+anything reaches Odoo, with a clear message instead of a registry ParseError:
+pass `model_module` with the technical name of the addon that owns it (for
+example `model_module: "fleet"` for `fleet.vehicle`). Known core prefixes
+(`sale.*`, `helpdesk.*`, `res.*`, `account.*`, …) resolve on their own.
+
+- `dev_compose` - ONE module for a composite request. When a real request
+  needs several artifacts at once (a new field, a view that shows it, an
+  automation and access rights), do not call the four builders separately:
+  pass `model`, `name` and any of `field {name, ttype, label, help}`,
+  `view {view_type, anchor}`, `automation {trigger, watch_fields,
+  condition_domain, action}`, `acl {group, read, write, create, delete, rule}`,
+  and the tool proposes a single installable `oc_<slug>` module carrying all
+  of them: the field and the automation share one `models/` file, the inherited
+  view goes to `views/`, the access row to `security/` (loaded first). One
+  request is one feature is one module. Every artifact follows the same rules
+  and the same refusals as its dedicated builder.
 
 - `dev_report` - printable PDF of a model. Parameters: `model`, `title`,
   `columns [{field, label, width}]`, `domain`, `orientation` (`portrait` or

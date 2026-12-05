@@ -156,6 +156,9 @@ func NewAgentInstance(
 			odooURL = "http://odoo:8069"
 		}
 		devClient := tools.NewDevClient(odooURL, cfg.Channels.Odoo.WebhookToken)
+		// The target Odoo series is session data: the generated modules'
+		// manifest version follows it unless a request overrides it.
+		devClient.TargetVersion = os.Getenv("ODOOCLAW_ODOO_VERSION")
 		toolsRegistry.Register(tools.NewDevGetContextTool(devClient))
 		toolsRegistry.Register(tools.NewDevGetFieldsTool(devClient))
 		toolsRegistry.Register(tools.NewDevInspectViewTool(devClient))
@@ -165,6 +168,7 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewDevReportTool(devClient))
 		toolsRegistry.Register(tools.NewDevAutomationTool(devClient))
 		toolsRegistry.Register(tools.NewDevACLTool(devClient))
+		toolsRegistry.Register(tools.NewDevComposeTool(devClient))
 		toolsRegistry.Register(tools.NewDevImportTool(devClient))
 		toolsRegistry.Register(tools.NewDevProposeChangeTool(devClient))
 		toolsRegistry.Register(tools.NewDevApplyChangeTool(devClient))
