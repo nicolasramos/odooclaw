@@ -790,11 +790,19 @@ type ClaimsGuardConfig struct {
 	// Guard enables the check. Unset means enabled: a nil value keeps the
 	// product rule on for configs that predate this field.
 	Guard *bool `json:"guard,omitempty" env:"ODOOCLAW_TOOLS_CLAIMS_GUARD"`
+	// Steering keeps the one-narrative-per-session instruction in front of
+	// the model once the session has ledger activity. Unset means enabled.
+	Steering *bool `json:"steering,omitempty" env:"ODOOCLAW_TOOLS_CLAIMS_STEERING"`
 }
 
 // Enabled reports the effective value of the guard.
 func (c ClaimsGuardConfig) Enabled() bool {
 	return c.Guard == nil || *c.Guard
+}
+
+// SteeringEnabled reports the effective value of the narrative steering.
+func (c ClaimsGuardConfig) SteeringEnabled() bool {
+	return c.Steering == nil || *c.Steering
 }
 
 // ToolsSelectionConfig controls the per-turn short tool list. The full

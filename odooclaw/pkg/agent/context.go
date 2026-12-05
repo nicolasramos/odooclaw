@@ -25,6 +25,7 @@ type ContextBuilder struct {
 	skillsLoader        *skills.SkillsLoader
 	skillStore          *corememory.SkillStore
 	skillsSteering      *bool // nil means on: keep the skill_* tools and the learning hint in front of the model
+	narrativeSteering   *bool // nil means on: keep the one-narrative-per-session steering once the ledger has activity
 	memory              *MemoryStore
 	knowledge           *KnowledgeStore
 	browser             browserContextResolver
@@ -651,6 +652,7 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 func (cb *ContextBuilder) buildDynamicContext(
 	currentMessage, channel, chatID, senderID string,
 	metadata map[string]string,
+	history []providers.Message,
 ) string {
 	now := time.Now().Format("2006-01-02 15:04 (Monday)")
 	rt := fmt.Sprintf("%s %s, Go %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
@@ -697,6 +699,15 @@ func (cb *ContextBuilder) buildDynamicContext(
 	// It only fires when the store is wired and the switch is on.
 	if cb.skillStore != nil && cb.skillsSteeringEnabled() && DetectSkillLearningIntent(currentMessage) {
 		fmt.Fprintf(&sb, "\n\n%s", skillSteeringInstruction(cb.activeSkillSlugs()))
+	}
+
+	// Narrative steering (NRA-6017): once the session has a confirmed ledger
+	// state, the model must cite the state instead of repeating the plan,
+	// answer proportionally, and tie success claims to the ledger. Dynamic
+	// part on purpose: it depends on the session history and must never
+	// invalidate the cached static prefix.
+	if cb.narrativeSteeringEnabled() && sessionHasLedgerActivity(history) {
+		fmt.Fprintf(&sb, "\n\n%s", narrativeSteeringInstruction())
 	}
 
 	return sb.String()
@@ -848,7 +859,7 @@ func (cb *ContextBuilder) BuildMessages(
 	staticPrompt := cb.BuildSystemPromptWithCache()
 
 	// Build short dynamic context (time, runtime, session) — changes per request
-	dynamicCtx := cb.buildDynamicContext(currentMessage, channel, chatID, senderID, metadata)
+	dynamicCtx := cb.buildDynamicContext(currentMessage, channel, chatID, senderID, metadata, history)
 
 	// Compose a single system message: static (cached) + dynamic + optional summary.
 	// Keeping all system content in one message ensures every provider adapter can
