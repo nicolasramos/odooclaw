@@ -32,6 +32,10 @@ type AgentInstance struct {
 	ContextWindow  int
 	Provider       providers.LLMProvider
 	Sessions       *session.SessionManager
+	// Registry is the inspectable session registry (NRA-6014): stable ids,
+	// cross-channel continuity and isolation per user + workspace. Nil when
+	// not wired; every touch degrades to a no-op in that case.
+	Registry       *session.Registry
 	ContextBuilder *ContextBuilder
 	Tools          *tools.ToolRegistry
 	Subagents      *config.SubagentsConfig
@@ -112,6 +116,16 @@ func NewAgentInstance(
 
 	sessionsDir := filepath.Join(workspace, "sessions")
 	sessionsManager := session.NewSessionManager(sessionsDir)
+	// NRA-6014: inspectable session registry (SQLite) beside the JSON files.
+	// A failure here degrades to a nil registry: message processing must not
+	// depend on the index.
+	sessionRegistry, registryErr := session.OpenRegistry(filepath.Join(sessionsDir, "sessions.sqlite"))
+	if registryErr != nil {
+		logger.WarnCF("agent", "session registry unavailable", map[string]any{
+			"workspace": workspace,
+			"error":     registryErr.Error(),
+		})
+	}
 
 	contextWindowTokens := 800000 // default
 	if defaults.ContextWindowTokens != nil {
@@ -303,6 +317,7 @@ func NewAgentInstance(
 		ContextWindow:         maxTokens,
 		Provider:              provider,
 		Sessions:              sessionsManager,
+		Registry:              sessionRegistry,
 		ContextBuilder:        contextBuilder,
 		Tools:                 toolsRegistry,
 		Subagents:             subagents,

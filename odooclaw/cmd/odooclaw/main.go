@@ -20,6 +20,7 @@ import (
 	knowledgecmd "github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/knowledge"
 	"github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/migrate"
 	"github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/onboard"
+	sessioncmd "github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/session"
 	"github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/skills"
 	"github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/status"
 	"github.com/nicolasramos/odooclaw/cmd/odooclaw/internal/version"
@@ -44,6 +45,7 @@ func NewOdooclawCommand() *cobra.Command {
 		knowledgecmd.NewKnowledgeCommand(),
 		migrate.NewMigrateCommand(),
 		skills.NewSkillsCommand(),
+		sessioncmd.NewSessionCommand(),
 		version.NewVersionCommand(),
 	)
 
