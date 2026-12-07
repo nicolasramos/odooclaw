@@ -21,6 +21,11 @@ type DevClient struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	// TargetVersion is the Odoo series the session builds for, e.g. "17.0".
+	// It is session data: the generated manifest version follows it, and a
+	// single request can override it with target_version. Empty means the
+	// engine default (devModuleTargetDefault).
+	TargetVersion string
 }
 
 func NewDevClient(baseURL, token string) *DevClient {

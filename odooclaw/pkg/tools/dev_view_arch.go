@@ -153,6 +153,20 @@ func devFindContainer(root *devViewNode, tags ...string) *devViewNode {
 	return nil
 }
 
+// devFindFieldNode returns the first <field name="..."> inside node, the node
+// itself included.
+func devFindFieldNode(node *devViewNode, field string) *devViewNode {
+	if node.tag == "field" && node.attrs["name"] == field {
+		return node
+	}
+	for _, child := range node.children {
+		if found := devFindFieldNode(child, field); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
 func (n *devViewNode) lastChildWithTag(tag string) *devViewNode {
 	for i := len(n.children) - 1; i >= 0; i-- {
 		if n.children[i].tag == tag {
@@ -195,6 +209,15 @@ func devNodePath(node *devViewNode) string {
 
 // buildDevViewArch returns the inherited arch for the requested columns.
 func buildDevViewArch(arch, viewType string, columns []DevViewColumn, order string) (DevViewArch, error) {
+	return buildDevViewArchAfter(arch, viewType, columns, order, "")
+}
+
+// buildDevViewArchAfter is buildDevViewArch with an explicit anchor field: the
+// columns land right after that field instead of at the view's computed
+// insertion point. A requested anchor that the base view does not have is an
+// error, never a silent fallback: the caller asked for a position, and placing
+// the columns somewhere else is a different change.
+func buildDevViewArchAfter(arch, viewType string, columns []DevViewColumn, order, anchorField string) (DevViewArch, error) {
 	out := DevViewArch{}
 	if len(columns) == 0 && order == "" {
 		return out, fmt.Errorf("there is nothing to change: pass at least one column")
@@ -274,6 +297,17 @@ func buildDevViewArch(arch, viewType string, columns []DevViewColumn, order stri
 		}
 	default:
 		return out, fmt.Errorf("unsupported view type %q: use list, form or kanban", viewType)
+	}
+
+	// An explicit anchor wins over the computed insertion point: the request
+	// named the field to follow, so the columns go right after it.
+	if anchorField != "" {
+		requested := devFindFieldNode(container, anchorField)
+		if requested == nil {
+			return out, fmt.Errorf("the %s view has no field %q to insert after; read it with dev_inspect_view", viewType, anchorField)
+		}
+		anchor = requested
+		position = "after"
 	}
 
 	anchorPath := devNodePath(anchor)
