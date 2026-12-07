@@ -960,6 +960,11 @@ func (al *AgentLoop) runAgentLoop(
 	// 1. Update tool contexts
 	al.updateToolContexts(agent, opts.Channel, opts.ChatID)
 
+	// 1a. NRA-6014: index the message in the inspectable session registry so
+	// the session keeps a stable identity across channels and survives a
+	// gateway restart. No-op when the registry is not wired.
+	touchSessionRegistry(agent, opts)
+
 	// 1b. Deterministic STT path: if the message carries an attached voice note
 	// marker ("🎤 [Nota de voz: name (ID: N)]" injected by the mail_bot_odooclaw
 	// addon), transcribe it HERE and replace the marker-only message with the
@@ -2303,6 +2308,17 @@ func (al *AgentLoop) summarizeSession(agent *AgentInstance, sessionKey string) {
 	}
 
 	if finalSummary != "" {
+		// NRA-6014: before the history is cut, preserve the structured state
+		// (agreements, ids, pending changes) of the dropped turns on the
+		// session record, so compaction has a criterion instead of amnesia.
+		if agent.Registry != nil {
+			if err := agent.Registry.CompactBySessionKey(sessionKey, toSummarize); err != nil {
+				logger.WarnCF("agent", "session registry compaction failed", map[string]any{
+					"session": sessionKey,
+					"error":   err.Error(),
+				})
+			}
+		}
 		agent.Sessions.SetSummary(sessionKey, finalSummary)
 		agent.Sessions.TruncateHistory(sessionKey, 4)
 		agent.Sessions.Save(sessionKey)
