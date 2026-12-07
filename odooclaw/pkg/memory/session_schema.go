@@ -31,6 +31,11 @@ type SessionMemory struct {
 	PendingConfirm  []PendingAction  `json:"pending_confirmation,omitempty"`
 	LastActivity    time.Time        `json:"last_activity"`
 	MessageCount    int              `json:"message_count"`
+
+	// Closed is set when the session is closed: the close summary (what was
+	// agreed, the ids touched and the procedure followed) plus the promotion
+	// outcome. It is the bridge between a finished session and a learned skill.
+	Closed *SessionClose `json:"closed,omitempty"`
 }
 
 // DocumentContext identifies the record currently being processed.
@@ -45,6 +50,86 @@ type PendingAction struct {
 	Tool   string         `json:"tool"`
 	Args   map[string]any `json:"args,omitempty"`
 	Reason string         `json:"reason,omitempty"`
+}
+
+// MinPromotionProcedureSteps is how many ordered steps a session has to
+// document before its procedure counts as repeatable. One ad-hoc note is not
+// a procedure; a run that can be repeated is a sequence of steps.
+const MinPromotionProcedureSteps = 2
+
+// SessionClose is the close record of one finished session: what was agreed,
+// which ids were touched and the procedure that was followed. It is the bridge
+// between a session that ended and a skill that has not been written yet — the
+// promotion reads the procedure out of this record, so a session that never
+// documented one cannot invent a skill.
+type SessionClose struct {
+	Key        string   `json:"key,omitempty"`
+	Subject    string   `json:"subject"`
+	Agreements []string `json:"agreements,omitempty"`
+	IDs        []string `json:"ids,omitempty"`
+	Procedure  []string `json:"procedure,omitempty"`
+	Summary    string   `json:"summary,omitempty"`
+	Promotion  string   `json:"promotion,omitempty"`
+	ClosedAt   int64    `json:"closed_at,omitempty"`
+}
+
+// RepeatableProcedure reports whether the close documented a procedure that can
+// be run again: ordered, non-empty steps. Detection stays deterministic on
+// purpose — a local model decides the content of the record, the rule below
+// only decides whether that content is a procedure at all.
+func (c SessionClose) RepeatableProcedure() bool {
+	return len(cleanList(c.Procedure)) >= MinPromotionProcedureSteps
+}
+
+// BuildSummary renders the close summary that is stored with the session and
+// reused as the body of a promoted skill.
+func (c SessionClose) BuildSummary() string {
+	var b strings.Builder
+	subject := strings.TrimSpace(c.Subject)
+	if subject == "" {
+		subject = "(no subject recorded)"
+	}
+	fmt.Fprintf(&b, "Session close — %s", subject)
+
+	b.WriteString("\n\nAgreed:\n")
+	writeBullets(&b, c.Agreements)
+
+	b.WriteString("\nIds touched:\n")
+	writeBullets(&b, c.IDs)
+
+	b.WriteString("\nProcedure:\n")
+	steps := cleanList(c.Procedure)
+	if len(steps) == 0 {
+		b.WriteString("- none recorded")
+	} else {
+		for i, step := range steps {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, step)
+		}
+	}
+
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// cleanList trims every entry and drops the empty ones, keeping the order.
+func cleanList(values []string) []string {
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	return cleaned
+}
+
+func writeBullets(b *strings.Builder, values []string) {
+	cleaned := cleanList(values)
+	if len(cleaned) == 0 {
+		b.WriteString("- none recorded")
+		return
+	}
+	for _, value := range cleaned {
+		fmt.Fprintf(b, "- %s\n", value)
+	}
 }
 
 // SessionMemoryStore persists SessionMemory per session key.
@@ -172,6 +257,56 @@ func (s *SessionMemoryStore) ClearPendingConfirmations(key string) error {
 		return nil
 	}
 	mem.PendingConfirm = nil
+	return s.Save(key, mem)
+}
+
+// CloseSession closes a session: it stores the close record with a generated
+// summary and returns the stored memory. Closing is idempotent per key — the
+// last close wins — because a chat can be reopened and closed again.
+func (s *SessionMemoryStore) CloseSession(key string, in SessionClose) (*SessionMemory, error) {
+	mem, err := s.Load(key)
+	if err != nil {
+		return nil, err
+	}
+	if mem == nil {
+		mem = &SessionMemory{Key: key}
+	}
+
+	in.Key = key
+	in.Subject = strings.TrimSpace(in.Subject)
+	in.Agreements = cleanList(in.Agreements)
+	in.IDs = cleanList(in.IDs)
+	in.Procedure = cleanList(in.Procedure)
+	if strings.TrimSpace(in.Summary) == "" {
+		in.Summary = in.BuildSummary()
+	}
+	if in.ClosedAt == 0 {
+		in.ClosedAt = time.Now().UTC().Unix()
+	}
+
+	closed := in
+	mem.Closed = &closed
+	if err := s.Save(key, mem); err != nil {
+		return nil, err
+	}
+	return mem, nil
+}
+
+// SetPromotionNote records what the skill promotion did with this close. It is
+// written after the attempt, so a run with promotion switched off — or a failed
+// attempt — still leaves a visible trace instead of a silent session.
+func (s *SessionMemoryStore) SetPromotionNote(key, note string) error {
+	mem, err := s.Load(key)
+	if err != nil {
+		return err
+	}
+	if mem == nil {
+		return fmt.Errorf("session %q has no memory to annotate", key)
+	}
+	if mem.Closed == nil {
+		mem.Closed = &SessionClose{}
+	}
+	mem.Closed.Promotion = strings.TrimSpace(note)
 	return s.Save(key, mem)
 }
 

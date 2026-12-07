@@ -835,6 +835,17 @@ type SkillsSelfImprovementConfig struct {
 	// has content and when the user message asks to learn something, instead
 	// of leaving them to per-turn scoring. Unset means enabled.
 	Steering *bool `json:"steering,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_STEERING"`
+	// PromoteOnSessionClose decides whether closing a session can turn its
+	// procedure into a proposed skill. Unset means enabled; false makes a
+	// close write the close summary and nothing else.
+	PromoteOnSessionClose *bool `json:"promote_on_session_close,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_PROMOTE_ON_SESSION_CLOSE"`
+}
+
+// PromoteOnSessionCloseEnabled reports the session-close promotion switch.
+// Unset means enabled: a finished session that documented a procedure is the
+// cheapest source of a new skill the agent has.
+func (c SkillsSelfImprovementConfig) PromoteOnSessionCloseEnabled() bool {
+	return c.PromoteOnSessionClose == nil || *c.PromoteOnSessionClose
 }
 
 // IsEnabled reports the effective self-improvement switch.
