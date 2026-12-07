@@ -148,3 +148,116 @@ func TestDevComposeRequiresAnArtifact(t *testing.T) {
 	}
 	devAssertNoProposal(t, recorder)
 }
+
+// TestDevComposePlacesFieldAfterRequestedAnchor: with a new field and an
+// anchor, the arch must insert the field right after the anchor field. The
+// default insertion point of a form is the group itself, so asserting the
+// xpath names partner_id is what proves the anchor was used.
+func TestDevComposePlacesFieldAfterRequestedAnchor(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevComposeTool(client).Execute(context.Background(), devComposeArgs())
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	files := devSingleModuleProposal(t, recorder, "sale.order")
+
+	var view string
+	for path, content := range files {
+		if strings.HasPrefix(path, "views/") {
+			view += content
+		}
+	}
+	devAssertContains(t, view, "view arch", `<xpath expr='/form/sheet/group/field' position="after">`)
+	devAssertContains(t, view, "view arch", `<field name="x_margin" string="Margen"/>`)
+	if strings.Contains(view, `position="inside"`) {
+		t.Fatalf("the field must go after the requested anchor, not at the group's default position:\n%s", view)
+	}
+}
+
+// TestDevComposeRefusesViewOnlyAnchorAlreadyShown: a view artifact without a
+// field used to insert the anchor itself as a column, duplicating a field the
+// view already shows. It must be refused before anything is proposed.
+func TestDevComposeRefusesViewOnlyAnchorAlreadyShown(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevComposeTool(client).Execute(context.Background(), map[string]any{
+		"model": "sale.order",
+		"name":  "Margen en pedidos",
+		"view":  map[string]any{"view_type": "form", "anchor": "partner_id"},
+	})
+	if !res.IsError {
+		t.Fatalf("an anchor the view already shows must be refused: %s", res.ForLLM)
+	}
+	for _, want := range []string{"partner_id", "already"} {
+		if !strings.Contains(res.ForLLM, want) {
+			t.Fatalf("the refusal must explain %q, got: %s", want, res.ForLLM)
+		}
+	}
+	devAssertNoProposal(t, recorder)
+}
+
+// TestDevComposeViewOnlyAddsMissingField: without a new field the artifact adds
+// an existing model field the view does not show yet, exactly once.
+func TestDevComposeViewOnlyAddsMissingField(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	res := NewDevComposeTool(client).Execute(context.Background(), map[string]any{
+		"model": "sale.order",
+		"name":  "Total visible",
+		"view":  map[string]any{"view_type": "form", "anchor": "amount_total"},
+	})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	files := devSingleModuleProposal(t, recorder, "sale.order")
+	var view string
+	for path, content := range files {
+		if strings.HasPrefix(path, "views/") {
+			view += content
+		}
+	}
+	if got := strings.Count(view, `<field name="amount_total"/>`); got != 1 {
+		t.Fatalf("the view must add amount_total exactly once, got %d:\n%s", got, view)
+	}
+	if _, ok := files["models/oc_compose.py"]; ok {
+		t.Fatalf("a view-only request must not write a models file: %v", devFilePaths(files))
+	}
+}
+
+// TestDevComposeRequiresCurrencyFieldForMonetary: a monetary field without
+// currency_field may not install on a model with no currency_id, so it is
+// refused with a message that names the missing parameter.
+func TestDevComposeRequiresCurrencyFieldForMonetary(t *testing.T) {
+	client, recorder := newDevModuleServer(t)
+	args := devComposeArgs()
+	args["field"] = map[string]any{
+		"name":  "x_margin_amount",
+		"ttype": "monetary",
+		"label": "Margen",
+		"help":  "Margen estimado del pedido.",
+	}
+	res := NewDevComposeTool(client).Execute(context.Background(), args)
+	if !res.IsError {
+		t.Fatalf("a monetary field without currency_field must be refused: %s", res.ForLLM)
+	}
+	for _, want := range []string{"currency_field", "monetary"} {
+		if !strings.Contains(res.ForLLM, want) {
+			t.Fatalf("the refusal must name %q, got: %s", want, res.ForLLM)
+		}
+	}
+	devAssertNoProposal(t, recorder)
+}
+
+// TestDevComposeMonetaryRendersCurrencyField: with currency_field the field is
+// rendered with it, so the module installs.
+func TestDevComposeMonetaryRendersCurrencyField(t *testing.T) {
+	python := devComposeFieldPython("sale.order", &devComposeField{
+		Name:          "x_margin_amount",
+		TType:         "monetary",
+		Label:         "Margen",
+		Help:          "Margen estimado del pedido.",
+		CurrencyField: "currency_id",
+	})
+	devAssertContains(t, python, "monetary python",
+		"fields.Monetary(",
+		"currency_field='currency_id'",
+	)
+}

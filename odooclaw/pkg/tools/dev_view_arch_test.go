@@ -55,6 +55,45 @@ func TestBuildDevViewArchFormInsertsInsideTheFirstGroup(t *testing.T) {
 	}
 }
 
+// An explicit anchor places the columns right after that field, not at the
+// view's default insertion point.
+func TestBuildDevViewArchAfterPlacesColumnsAfterTheNamedField(t *testing.T) {
+	base := `<form><sheet><group name="first"><field name="partner_id"/><field name="date_order"/></group></sheet></form>`
+	built, err := buildDevViewArchAfter(base, "form", []DevViewColumn{{Field: "x_margin", Label: "Margen"}}, "", "partner_id")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := `<data><xpath expr='/form/sheet/group/field' position="after"><field name="x_margin" string="Margen"/></xpath></data>`
+	if built.Arch != want {
+		t.Fatalf("arch mismatch\n got: %s\nwant: %s", built.Arch, want)
+	}
+	if built.Anchor != "/form/sheet/group/field" || built.Position != "after" {
+		t.Fatalf("unexpected anchor: %+v", built)
+	}
+}
+
+// The second occurrence keeps its sibling index in the xpath.
+func TestBuildDevViewArchAfterIndexesSecondFieldSibling(t *testing.T) {
+	base := `<form><sheet><group><field name="name"/><field name="partner_id"/></group></sheet></form>`
+	built, err := buildDevViewArchAfter(base, "form", []DevViewColumn{{Field: "x_margin"}}, "", "partner_id")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if built.Anchor != "/form/sheet/group/field[2]" {
+		t.Fatalf("the anchor must be the field position, got %q", built.Anchor)
+	}
+}
+
+// A requested anchor the base view does not have is refused, never silently
+// replaced by the default insertion point.
+func TestBuildDevViewArchAfterRefusesMissingAnchor(t *testing.T) {
+	base := `<form><sheet><group><field name="partner_id"/></group></sheet></form>`
+	_, err := buildDevViewArchAfter(base, "form", []DevViewColumn{{Field: "x_margin"}}, "", "nonexistent")
+	if err == nil || !strings.Contains(err.Error(), "nonexistent") {
+		t.Fatalf("a missing anchor must name the field, got %v", err)
+	}
+}
+
 func TestBuildDevViewArchFormWithoutGroupUsesTheLastSheetField(t *testing.T) {
 	base := `<form><sheet><field name="partner_id"/><field name="note"/></sheet></form>`
 	built, err := buildDevViewArch(base, "form", []DevViewColumn{{Field: "x_margin"}}, "")

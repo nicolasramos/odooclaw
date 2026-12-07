@@ -29,8 +29,8 @@ func (t *DevComposeTool) Name() string { return "dev_compose" }
 func (t *DevComposeTool) Description() string {
 	return "Build ONE module from a composite request that needs several artifacts at once: a new field, an inherited view that shows it, an automation and access rights. " +
 		"Use it instead of calling dev_add_field/dev_view/dev_automation/dev_acl four times: one request is one feature and one installable module oc_<slug>. " +
-		"Parameters: model, name, and any of field {name,ttype,label,help}, view {view_type,anchor}, automation {trigger,watch_fields,condition_domain,action}, acl {group,read,write,create,delete,rule}. " +
-		"The field is created on the model and the view places it after the anchor; the automation and the access follow the same rules as dev_automation and dev_acl. " +
+		"Parameters: model, name, and any of field {name,ttype,label,help,comodel_name,selection,currency_field}, view {view_type,anchor}, automation {trigger,watch_fields,condition_domain,action}, acl {group,read,write,create,delete,rule}. " +
+		"The field is created on the model and the view places it right after the requested anchor; without a field, the view adds an existing model field it does not show yet. A monetary field requires currency_field. The automation and the access follow the same rules as dev_automation and dev_acl. " +
 		"A model whose owner module is unknown is refused with model_module guidance before anything is proposed; pass model_module to declare the owner of a third-party model. " +
 		"target_version (e.g. \"17.0\") conditions the manifest version; without it the session's declared version is used."
 }
@@ -45,11 +45,12 @@ func (t *DevComposeTool) Parameters() map[string]any {
 				"type":        "object",
 				"description": "New field to create: {name, ttype, label, help}. help is mandatory.",
 				"properties": map[string]any{
-					"name":         map[string]any{"type": "string", "description": "Field name, e.g. x_margin."},
-					"ttype":        map[string]any{"type": "string", "description": "Field type: char, integer, float, monetary, boolean, date, datetime, selection, many2one, text."},
-					"label":        map[string]any{"type": "string", "description": "Field label (field_description)."},
-					"help":         map[string]any{"type": "string", "description": "What the field is for. Mandatory: the gate rejects a field without help."},
-					"comodel_name": map[string]any{"type": "string", "description": "many2one only: target model, e.g. res.partner."},
+					"name":           map[string]any{"type": "string", "description": "Field name, e.g. x_margin."},
+					"ttype":          map[string]any{"type": "string", "description": "Field type: char, integer, float, monetary, boolean, date, datetime, selection, many2one, text."},
+					"label":          map[string]any{"type": "string", "description": "Field label (field_description)."},
+					"help":           map[string]any{"type": "string", "description": "What the field is for. Mandatory: the gate rejects a field without help."},
+					"comodel_name":   map[string]any{"type": "string", "description": "many2one only: target model, e.g. res.partner."},
+					"currency_field": map[string]any{"type": "string", "description": "monetary only: the model field that holds the currency, e.g. currency_id. Required: a monetary field without it does not install on a model that has no currency_id."},
 					"selection": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
@@ -109,12 +110,13 @@ func (t *DevComposeTool) Parameters() map[string]any {
 
 // devComposeField is the new-field artifact.
 type devComposeField struct {
-	Name      string
-	TType     string
-	Label     string
-	Help      string
-	Comodel   string   // many2one only
-	Selection []string // selection only, as "value:label" pairs
+	Name          string
+	TType         string
+	Label         string
+	Help          string
+	Comodel       string   // many2one only
+	Selection     []string // selection only, as "value:label" pairs
+	CurrencyField string   // monetary only: the model field holding the currency
 }
 
 // devComposeView is the inherited-view artifact.
@@ -248,6 +250,11 @@ func (t *DevComposeTool) Execute(ctx context.Context, args map[string]any) *Tool
 		if automation.Kind == "set_field" {
 			known = append(known, automation.Field)
 		}
+	}
+	// A monetary field reads its currency from another field of the model, so
+	// the currency field has to exist before the module can install.
+	if field != nil && field.CurrencyField != "" {
+		known = append(known, field.CurrencyField)
 	}
 	// The new field is created by this very module, so it is allowed to be
 	// missing from the live model: drop it from the existence check.
@@ -395,6 +402,18 @@ func devComposeFieldArg(args map[string]any) (*devComposeField, error) {
 			return nil, fmt.Errorf("field.selection is required for a selection field, e.g. [\"draft:Borrador\", \"done:Hecho\"]")
 		}
 		field.Selection = pairs
+	case "monetary":
+		// Odoo reads the currency from a model field. A monetary field
+		// without currency_field only installs when the model happens to
+		// have a currency_id, so the field is refused unless the currency
+		// field is named explicitly.
+		field.CurrencyField = devStringArg(raw, "currency_field")
+		if field.CurrencyField == "" {
+			return nil, fmt.Errorf("field.currency_field is required for a monetary field: name the model field that holds the currency, e.g. currency_id. Without it the module does not install on a model that has no currency_id")
+		}
+		if !devViewFieldName.MatchString(field.CurrencyField) {
+			return nil, fmt.Errorf("field.currency_field %q is not a field name", field.CurrencyField)
+		}
 	}
 	return field, nil
 }
@@ -477,6 +496,9 @@ func devComposeFieldPython(model string, field *devComposeField) string {
 	if field.TType == "many2one" {
 		fmt.Fprintf(&b, ", comodel_name=%s", devPyString(field.Comodel))
 	}
+	if field.TType == "monetary" {
+		fmt.Fprintf(&b, ", currency_field=%s", devPyString(field.CurrencyField))
+	}
 	if field.TType == "selection" {
 		parts := make([]string, 0, len(field.Selection))
 		for _, pair := range field.Selection {
@@ -496,7 +518,8 @@ func devComposeFieldPython(model string, field *devComposeField) string {
 }
 
 // devComposeViewArch reads the base view and builds the inherited arch that
-// places the new field (or the anchor's neighbour) after the anchor.
+// places the new field after the requested anchor, or, for a view-only
+// artifact, inserts the named existing field when the view does not show it.
 func devComposeViewArch(ctx context.Context, client *DevClient, model string, view *devComposeView, field *devComposeField) (string, string, error) {
 	result, err := client.Call(ctx, "/odooclaw_evolution/api/context", map[string]any{
 		"model": model, "view_type": view.ViewType,
@@ -516,9 +539,29 @@ func devComposeViewArch(ctx context.Context, client *DevClient, model string, vi
 	if field != nil {
 		columns = append(columns, DevViewColumn{Field: field.Name, Label: field.Label})
 	} else {
+		// A view-only artifact can add a model field the view does not show
+		// yet. Re-adding the anchor would duplicate the column, so a field
+		// already in the arch is refused before anything is proposed.
+		root, err := devParseViewArch(arch)
+		if err != nil {
+			return "", "", err
+		}
+		if devFindFieldNode(root, view.Anchor) != nil {
+			return "", "", fmt.Errorf(
+				"view.anchor %s is already in the %s view of %s; a view artifact without a field has nothing to add, so pass field to create one or pick an anchor the view does not show",
+				view.Anchor, view.ViewType, model,
+			)
+		}
 		columns = append(columns, DevViewColumn{Field: view.Anchor})
 	}
-	built, err := buildDevViewArch(arch, view.ViewType, columns, "")
+	// With a new field the anchor is the place to insert it. Without one the
+	// anchor is the field to add, and it is not in the arch by definition, so
+	// the container's own insertion point applies.
+	anchorField := ""
+	if field != nil {
+		anchorField = view.Anchor
+	}
+	built, err := buildDevViewArchAfter(arch, view.ViewType, columns, "", anchorField)
 	if err != nil {
 		return "", "", err
 	}
