@@ -288,18 +288,40 @@ func (r *Registry) Get(id string) (*Record, error) {
 	return scanRecord(row)
 }
 
-// List returns the sessions owned by user + workspace, most recently
-// updated first. A user never sees another user's sessions and a workspace
-// never sees another workspace's.
-func (r *Registry) List(userID, workspace string) ([]Record, error) {
-	rows, err := r.db.Query(
-		`SELECT id, user_id, workspace, channel, document, subject, state,
-		        last_message, skills_proposed, changes_applied, session_key,
-		        compacted, created, updated
-		   FROM session_records
-		  WHERE user_id = ? AND workspace = ?
-		  ORDER BY updated DESC`, userID, workspace,
+// Filter narrows a session listing. An empty field matches every value, so the
+// zero Filter lists the whole registry. Callers that need strict isolation
+// (the default `list` behaviour before NRA-6014 review) still pass both.
+type Filter struct {
+	UserID    string
+	Workspace string
+}
+
+// ListFiltered returns the sessions matching filter, most recently updated
+// first. Empty filter fields are treated as wildcards: an operator inspecting
+// an install needs to see sessions whatever sender id the channel supplied.
+func (r *Registry) ListFiltered(f Filter) ([]Record, error) {
+	query := `SELECT id, user_id, workspace, channel, document, subject, state,
+	                 last_message, skills_proposed, changes_applied, session_key,
+	                 compacted, created, updated
+	            FROM session_records`
+	var (
+		clauses []string
+		args    []any
 	)
+	if strings.TrimSpace(f.UserID) != "" {
+		clauses = append(clauses, "user_id = ?")
+		args = append(args, f.UserID)
+	}
+	if strings.TrimSpace(f.Workspace) != "" {
+		clauses = append(clauses, "workspace = ?")
+		args = append(args, f.Workspace)
+	}
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY updated DESC"
+
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("session registry list: %w", err)
 	}
@@ -317,6 +339,13 @@ func (r *Registry) List(userID, workspace string) ([]Record, error) {
 		out = append(out, *rec)
 	}
 	return out, rows.Err()
+}
+
+// List returns the sessions owned by user + workspace, most recently
+// updated first. A user never sees another user's sessions and a workspace
+// never sees another workspace's.
+func (r *Registry) List(userID, workspace string) ([]Record, error) {
+	return r.ListFiltered(Filter{UserID: userID, Workspace: workspace})
 }
 
 type rowScanner interface {
