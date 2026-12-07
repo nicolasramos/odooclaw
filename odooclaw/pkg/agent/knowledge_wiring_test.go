@@ -25,7 +25,7 @@ func TestKnowledgeWiredIntoContextBuilder(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(kbDir, "pos.md"), []byte(
 		"# Configuración del TPV Nito\n\nEl TPV se sincroniza con el KDS vía websocket en el puerto 8072.\n"), 0o644))
 
-	ctx := cb.buildDynamicContext("cómo se sincroniza el TPV con el KDS", "", "", "", nil)
+	ctx := cb.buildDynamicContext("cómo se sincroniza el TPV con el KDS", "", "", "", nil, nil)
 	assert.Contains(t, ctx, "Knowledge Base Recall")
 	assert.Contains(t, ctx, "TPV Nito")
 }

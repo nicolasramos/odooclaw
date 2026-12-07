@@ -74,17 +74,31 @@ last tool error as the reason. If the run has no tool error to cite, the
 original answer is kept and a closing note is appended:
 `Nota: no se ha aplicado ningun cambio; el motor rechazo la peticion.`
 
-Answers that claim nothing, answers that say nothing was applied, and runs
-where a change really was applied pass through untouched.
+The same rule covers rollbacks: a "he revertido"/"rolled back" claim without a
+`rolled_back` confirmation from the ledger is replaced by
+`No se ha revertido ningun cambio.` plus the real ledger reason.
 
-| Config  | Type | Default | Description                                     |
-| ------- | ---- | ------- | ----------------------------------------------- |
-| `guard` | bool | `true`  | Correct answers that claim work the run did not do. |
+Answers that claim nothing, answers that say nothing was applied, and runs
+where a change really was applied pass through untouched. A later turn that
+only cites the session state ("el cambio ya esta aplicado") is kept when the
+session history already holds that confirmation: the ledger, not the model,
+decides what is true, in both directions.
+
+Alongside the guard, the narrative steering adds one instruction per turn
+once the session has ledger activity: cite the state instead of repeating
+the plan, answer proportionally (one line for a trivial change, detail only
+for risk, cost, destructive consequences or a decision the user must make),
+and tie every completion claim to the ledger.
+
+| Config     | Type | Default | Description                                                        |
+| ---------- | ---- | ------- | ------------------------------------------------------------------ |
+| `guard`    | bool | `true`  | Correct answers that claim work the run did not do.                |
+| `steering` | bool | `true`  | Inject the one-narrative-per-session instruction once the ledger has activity. |
 
 ```json
 {
   "tools": {
-    "claims": { "guard": true }
+    "claims": { "guard": true, "steering": true }
   }
 }
 ```

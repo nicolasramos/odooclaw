@@ -141,6 +141,9 @@ func NewAgentInstance(
 	// so BuildSystemPrompt can switch to the compact prompt for them.
 	contextBuilder.SetModel(model)
 	contextBuilder.SetToolMode(modelToolMode(cfg, model))
+	// NRA-6017: one narrative per session. The steering block appears once
+	// the session has ledger activity; tools.claims.steering turns it off.
+	contextBuilder.SetNarrativeSteering(cfg.Tools.Claims.SteeringEnabled())
 	contextBuilder.InvalidateCache()
 
 	// NRA-3845: the knowledge base must live in the process that serves the
