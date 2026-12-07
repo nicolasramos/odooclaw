@@ -145,6 +145,115 @@ func TestClaimsGuardKeepsStateCitationBackedByHistory(t *testing.T) {
 	}
 }
 
+// The history excuses a citation, not a new claim. A turn that says it applied
+// the field without calling a dev tool is corrected even when an earlier turn
+// applied something else: the ledger confirms some change, not this one.
+func TestClaimsGuardCorrectsNewClaimDespiteAppliedHistory(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "applied"}`, ToolCallID: "c1"},
+	}
+	content := "He aplicado el campo x_studio_prioridad en sale.order."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix == nil || !fix.Annotated {
+		t.Fatalf("esperaba la nota de correccion, got: %+v (%q)", fix, guarded)
+	}
+	if !strings.Contains(guarded, claimsGuardNote) {
+		t.Fatalf("falta la nota final, got: %q", guarded)
+	}
+	if !strings.HasPrefix(guarded, content) {
+		t.Fatalf("se perdio el texto original, got: %q", guarded)
+	}
+}
+
+// Same rule for a claim about a different change than the ledger holds: an
+// applied status for change 7 does not back "he creado la vista
+// sale.order_pending" in a new turn.
+func TestClaimsGuardCorrectsClaimForDifferentChangeThanLedger(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "applied"}`, ToolCallID: "c1"},
+	}
+	content := "He creado la vista sale.order_pending y ya esta lista."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix == nil || !fix.Annotated {
+		t.Fatalf("el claim nuevo sobrevivio al guard: %+v (%q)", fix, guarded)
+	}
+	if !strings.Contains(guarded, claimsGuardNote) {
+		t.Fatalf("falta la nota de correccion, got: %q", guarded)
+	}
+}
+
+// A citation cannot shelter a new claim in another sentence of the same answer.
+func TestClaimsGuardCitationDoesNotShelterNewClaim(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "applied"}`, ToolCallID: "c1"},
+	}
+	content := "El campo x_studio_prioridad ya esta aplicado. He creado la vista sale.order_pending."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix == nil {
+		t.Fatalf("el claim nuevo sobrevivio al guard: %q", guarded)
+	}
+	if !strings.Contains(guarded, claimsGuardNote) {
+		t.Fatalf("falta la nota de correccion, got: %q", guarded)
+	}
+}
+
+// Explicit back references are citations too: "como te dije" points at the
+// change confirmed earlier, so the answer is kept.
+func TestClaimsGuardKeepsBackReferenceCitation(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "applied"}`, ToolCallID: "c1"},
+	}
+	content := "Como te dije, el campo x_studio_prioridad ya esta aplicado."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix != nil {
+		t.Fatalf("la guarda reescribio una cita con referencia: %q", guarded)
+	}
+	if guarded != content {
+		t.Fatalf("respuesta modificada: %q", guarded)
+	}
+}
+
+// A new rollback assertion in a session that already holds a rollback is not a
+// citation either: this run reverted nothing, and the answer must say so.
+func TestClaimsGuardCorrectsNewRollbackClaimDespiteRolledBackHistory(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "applied"}`, ToolCallID: "c1"},
+		{Role: "tool", Content: `{"change_id": 7, "status": "rolled_back"}`, ToolCallID: "c2"},
+	}
+	content := "He revertido el cambio de la vista sale.order_pending."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix == nil {
+		t.Fatalf("el claim nuevo de rollback sobrevivio al guard: %q", guarded)
+	}
+	if strings.Contains(guarded, "He revertido el cambio") {
+		t.Fatalf("el claim de rollback llego al usuario: %q", guarded)
+	}
+	if !strings.Contains(guarded, rollbackThisRun) {
+		t.Fatalf("el motivo no distingue el turno: %q", guarded)
+	}
+}
+
+// A citation of the rollback the session already holds is kept.
+func TestClaimsGuardKeepsRollbackCitationBackedByHistory(t *testing.T) {
+	history := []providers.Message{
+		{Role: "tool", Content: `{"change_id": 7, "status": "rolled_back"}`, ToolCallID: "c1"},
+	}
+	content := "El cambio ya esta revertido, como te dije."
+
+	guarded, fix := applyClaimsGuardWithHistory(content, nil, history)
+	if fix != nil {
+		t.Fatalf("la guarda reescribio una cita de rollback: %q", guarded)
+	}
+	if guarded != content {
+		t.Fatalf("respuesta modificada: %q", guarded)
+	}
+}
+
 // The history does not excuse a failed attempt: when this run tried to apply
 // and the ledger refused, the correction stands even if an earlier turn
 // applied something else.

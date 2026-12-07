@@ -32,6 +32,11 @@ const rollbackGuardNote = "Nota: no se ha revertido ningun cambio; el ledger no 
 // rollback: the truthful message says exactly that.
 const rollbackStateApplied = "el ledger registra el cambio como aplicado y no consta un rollback confirmado"
 
+// rollbackThisRun is used when the session ledger holds an earlier rollback
+// but this turn asserted a new one without calling a dev tool. The rollback
+// exists, it just is not this run's, and the message must not claim otherwise.
+const rollbackThisRun = "el ledger no registra un rollback en este turno"
+
 // maxReasonRunes caps the tool error copied into the corrected message.
 const maxReasonRunes = 400
 
@@ -102,6 +107,43 @@ var (
 		regexp.MustCompile(`\b(not|never|wasn't|was not|isn't|is not|has not been|had not been) (been )?(created|applied|installed)\b`),
 		regexp.MustCompile(`\b(did|didn't|did not) (apply|create|install)\b`),
 	}
+
+	// applyStateCitationPatterns match phrasings that point at a change the
+	// session ledger already confirmed instead of asserting that this turn
+	// made it. Only these are exempt from the guard when the session holds an
+	// applied change: "he aplicado el campo X" is a new claim whatever the
+	// session says, and claiming it again for a change the ledger never
+	// confirmed is exactly the false report the guard exists to stop.
+	applyStateCitationPatterns = []*regexp.Regexp{
+		// "ya esta aplicado", "ya quedo creada", "ya esta instalada"
+		regexp.MustCompile(`\bya (esta|está|queda|quedo|quedó) (creada|creado|aplicada|aplicado|instalada|instalado|anadida|anadido|añadida|añadido|agregada|agregado|modificada|modificado|actualizada|actualizado)\b`),
+		// "ya se aplico", "ya se creo"
+		regexp.MustCompile(`\bya se (aplic|cre|instal)\w*`),
+		// "como te dije, se aplico", "como comenté, quedo creado"
+		regexp.MustCompile(`\bcomo (te|se lo|os) (lo )?(dije|comente|comenté|indique|indiqué|explique|expliqué|avise|avisé)\b`),
+		regexp.MustCompile(`\bcomo (comente|comenté|indique|indiqué|explique|expliqué)\b`),
+		// explicit back references
+		regexp.MustCompile(`\b(en el|del) (turno|paso|mensaje) anterior\b`),
+		regexp.MustCompile(`\bpreviamente\b`),
+		// English equivalents
+		regexp.MustCompile(`\bas (i|we) (said|mentioned|explained|told you)\b`),
+		regexp.MustCompile(`\balready (been )?(created|applied|installed|added)\b`),
+		regexp.MustCompile(`\bpreviously\b`),
+	}
+
+	// rollbackStateCitationPatterns are the rollback counterpart: they cite a
+	// rollback the session ledger already holds, not a rollback done now.
+	rollbackStateCitationPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\bya (esta|está|queda|quedo|quedó) (revertida|revertido|reversionada|reversionado)\b`),
+		regexp.MustCompile(`\bya se (revirt|reversion)\w*`),
+		regexp.MustCompile(`\bcomo (te|se lo|os) (lo )?(dije|comente|comenté|indique|indiqué|explique|expliqué|avise|avisé)\b`),
+		regexp.MustCompile(`\bcomo (comente|comenté|indique|indiqué|explique|expliqué)\b`),
+		regexp.MustCompile(`\b(en el|del) (turno|paso|mensaje) anterior\b`),
+		regexp.MustCompile(`\bpreviamente\b`),
+		regexp.MustCompile(`\bas (i|we) (said|mentioned|explained|told you)\b`),
+		regexp.MustCompile(`\balready (been )?(rolled back|reverted)\b`),
+		regexp.MustCompile(`\bpreviously\b`),
+	}
 )
 
 // applyClaimsGuard checks a final answer against the run's tool outcomes.
@@ -140,24 +182,87 @@ func applyClaimsGuardWithHistory(
 		if applyReason != "" {
 			return claimsCorrection(applyReason), &claimsFix{Reason: applyReason}
 		}
-		if runHasDev || !sessApplied {
+		// The session ledger excuses a citation of the change it already
+		// holds, never a new assertion: a turn that says "he aplicado el
+		// campo X" without a dev tool is corrected even when earlier turns
+		// applied something else.
+		if !runHasDev && sessApplied && citesAppliedState(content) {
+			// Pure state citation backed by the session ledger: keep it.
+		} else {
 			return content + "\n\n" + claimsGuardNote, &claimsFix{Annotated: true}
 		}
-		// Pure state citation backed by the session ledger: keep it.
 	}
 	if wantRollback && !rolledBack {
 		if rollbackReason != "" {
 			return rollbackCorrection(rollbackReason), &claimsFix{Reason: rollbackReason}
 		}
-		if !runHasDev && sessRolledBack {
+		switch {
+		case !runHasDev && sessRolledBack && citesRolledBackState(content):
 			// Pure state citation backed by the session ledger: keep it.
-		} else if !applied && !sessApplied {
+		case !runHasDev && sessRolledBack:
+			// The rollback is real but belongs to an earlier turn: say what
+			// this run did instead of confirming a rollback it never made.
+			return rollbackCorrection(rollbackThisRun), &claimsFix{Reason: rollbackThisRun}
+		case !applied && !sessApplied:
 			return content + "\n\n" + rollbackGuardNote, &claimsFix{Annotated: true}
-		} else {
+		default:
 			return rollbackCorrection(rollbackStateApplied), &claimsFix{Reason: rollbackStateApplied}
 		}
 	}
 	return content, nil
+}
+
+// citesAppliedState reports whether every apply claim in the answer is a
+// citation of a change the session ledger already confirmed. The answer is
+// split into sentences so a citation cannot shelter a new claim in the same
+// message: "ya esta aplicado" is a citation, "he aplicado el campo X" is not.
+func citesAppliedState(content string) bool {
+	return claimsAreCitations(content, claimsApplication, applyStateCitationPatterns)
+}
+
+// citesRolledBackState is the rollback counterpart of citesAppliedState.
+func citesRolledBackState(content string) bool {
+	return claimsAreCitations(content, claimsRollback, rollbackStateCitationPatterns)
+}
+
+// claimsAreCitations walks the answer sentence by sentence and reports whether
+// it holds at least one claim and every sentence that claims something also
+// cites the state the ledger already holds.
+func claimsAreCitations(
+	content string,
+	claims func(string) bool,
+	citations []*regexp.Regexp,
+) bool {
+	claimed := false
+	for _, sentence := range splitSentences(content) {
+		if !claims(sentence) {
+			continue
+		}
+		claimed = true
+		cited := false
+		for _, citation := range citations {
+			if citation.MatchString(sentence) {
+				cited = true
+				break
+			}
+		}
+		if !cited {
+			return false
+		}
+	}
+	return claimed
+}
+
+// splitSentences cuts an answer on sentence and line boundaries so each claim
+// is judged with the words around it, not with the whole message.
+func splitSentences(content string) []string {
+	return strings.FieldsFunc(content, func(r rune) bool {
+		switch r {
+		case '.', '!', '?', ';', '\n':
+			return true
+		}
+		return false
+	})
 }
 
 // guardFinalClaims runs the guard on the answer about to be delivered and
