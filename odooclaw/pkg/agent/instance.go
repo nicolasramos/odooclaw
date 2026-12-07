@@ -194,6 +194,16 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewDevApplyChangeTool(devClient))
 		toolsRegistry.Register(tools.NewDevDiffTool(devClient))
 		toolsRegistry.Register(tools.NewDevRollbackTool(devClient))
+		// NRA-6016: batch programming. The session accumulates the proposed
+		// changes, applies them as one unit with one rollback, and remembers
+		// a module that broke the registry so the retry is refused locally.
+		// Same store path the memory_* tools use, so the session state lives
+		// in one place.
+		devSessionStore := corememory.NewSessionMemoryStore(filepath.Join(workspace, "memory"))
+		toolsRegistry.Register(tools.NewDevBatchAddTool(devClient, devSessionStore))
+		toolsRegistry.Register(tools.NewDevBatchApplyTool(devClient, devSessionStore))
+		toolsRegistry.Register(tools.NewDevBatchRollbackTool(devClient, devSessionStore))
+		toolsRegistry.Register(tools.NewDevForgetFailureTool(devClient, devSessionStore))
 	}
 	if engine, err := tools.NewRetrievalEngine(tools.NewSynonymRewriter()); err == nil {
 		if err := engine.IndexTools(toolsRegistry); err != nil {

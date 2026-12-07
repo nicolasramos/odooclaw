@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Batch programming (NRA-6016): `dev_batch_add` accumulates proposed changes in the session, `dev_batch_apply` applies them as one unit through the ledger's new `/api/batch` endpoint (one apply, one rollback, proof of every change in the answer), and `dev_batch_rollback` reverts the session's last batch idempotently. A module that breaks the registry is remembered in the session (`FailedAttempts`, capped at 10, deduplicated by module) and the next attempt is refused before reaching Odoo unless `retry=true` or `dev_forget_failure` clears it. Session files written before this change load unchanged.
 - Session close and skill promotion: `session_close` records what was agreed, the ids touched and the procedure followed, and proposes a learned skill in `proposed` status when that procedure is repeatable. An existing slug is patched instead of duplicated. Governed by `tools.skills.self_improvement.promote_on_session_close` (default true).
 - `skill_archive`: retires a learned skill without deleting anything — the row, every version and the `skills/learned` mirror stay, and the reason is stored with the skill.
 
