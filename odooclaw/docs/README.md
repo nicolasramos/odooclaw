@@ -6,6 +6,10 @@ OdooClaw is a specialized version of PicoClaw, tailored for integration with **O
 
 ### 1. Core Configuration
   - [General Configuration (JSON)](CONFIGURATION.md): Detailed structure of the `config.json` file.
+  - [Channels](CHANNELS.md): Telegram, Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ and the Odoo channel, with the `allow_from` and `group_trigger` rules.
+  - [Models](MODELS.md): which model answers, how to swap chat and vision models, load balancing, acceleration.
+  - [Command Reference](COMMANDS.md): every `odooclaw` subcommand and flag.
+  - [Operations](OPERATIONS.md): start, stop, systemd, Docker, update and backup.
   - [Guia completa Doodba (ES)](GUIA_DOODBA_PUESTA_EN_MARCHA_ES.md): Instalacion, configuracion, uso y cambios de `config.json` paso a paso.
   - [Complete Doodba Guide (EN)](GUIDE_DOODBA_SETUP_EN.md): Installation, configuration, usage and `config.json` changes step by step.
   - [Engram Internal Memory in Docker/Doodba](ENGRAM_DOCKER_DOODBA.md): Install and enable Engram as an internal strategic-memory MCP server in Docker/Doodba.
