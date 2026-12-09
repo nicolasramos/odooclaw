@@ -597,28 +597,43 @@ func (s *SkillStore) Archive(slug, reason string) (*Skill, error) {
 	defer db.Close()
 
 	if _, err := db.Exec(`
-		UPDATE skills SET status = ?, archived_at = ?, archived_reason = ? WHERE slug = ?
-	`, SkillStatusArchived, now, reason, slug); err != nil {
+		UPDATE skills SET status = ?, archived_at = ?, archived_reason = ?, updated_at = ? WHERE slug = ?
+	`, SkillStatusArchived, now, reason, now, slug); err != nil {
 		return nil, fmt.Errorf("archive skill %q: %w", slug, err)
 	}
 
 	current.Status = SkillStatusArchived
 	current.ArchivedAt = now
 	current.ArchiveReason = reason
+	current.UpdatedAt = now
 	return current, nil
 }
 
-// Restore is the way back from an archive: it flips a retired skill to active
-// and clears the archive stamp, so the skill returns to the prompt index. It is
-// the exact inverse of Archive — a status change only, with no version bump and
-// no new snapshot, because the body never changed. Restoring a skill that is
-// not archived is a no-op that reports its current status.
-func (s *SkillStore) Restore(slug string) (*Skill, error) {
+// Restore is the way back from an archive: it flips a retired skill to the
+// requested status and clears the archive stamp. It is the exact inverse of
+// Archive — a status change only, with no version bump and no new snapshot,
+// because the body never changed. The target status is the caller's decision
+// (active publishes, proposed keeps the skill out of the prompt index); an
+// empty or unknown status is rejected rather than silently defaulting to
+// active, because a restore that publishes on a typo is the defect this guards
+// against. Restoring a skill that is not archived is a no-op that reports its
+// current status.
+func (s *SkillStore) Restore(slug, targetStatus string) (*Skill, error) {
 	if s.initErr != nil {
 		return nil, s.initErr
 	}
 
 	slug, err := ValidateSkillSlug(slug)
+	if err != nil {
+		return nil, err
+	}
+	// A restore must name its target: normalizeSkillStatus maps "" to active,
+	// which would publish on a missing argument, so an empty status is rejected
+	// before normalisation.
+	if strings.TrimSpace(targetStatus) == "" {
+		return nil, fmt.Errorf("restore requires a target status (active or proposed)")
+	}
+	targetStatus, err = normalizeSkillStatus(targetStatus)
 	if err != nil {
 		return nil, err
 	}
@@ -639,14 +654,15 @@ func (s *SkillStore) Restore(slug string) (*Skill, error) {
 	defer db.Close()
 
 	if _, err := db.Exec(`
-		UPDATE skills SET status = ?, archived_at = NULL, archived_reason = NULL WHERE slug = ?
-	`, SkillStatusActive, slug); err != nil {
+		UPDATE skills SET status = ?, archived_at = NULL, archived_reason = NULL, updated_at = ? WHERE slug = ?
+	`, targetStatus, time.Now().Unix(), slug); err != nil {
 		return nil, fmt.Errorf("restore skill %q: %w", slug, err)
 	}
 
-	current.Status = SkillStatusActive
+	current.Status = targetStatus
 	current.ArchivedAt = 0
 	current.ArchiveReason = ""
+	current.UpdatedAt = time.Now().Unix()
 	return current, nil
 }
 

@@ -168,8 +168,9 @@ func NewAgentInstance(
 		// delete: the row, its versions and the mirror stay.
 		toolsRegistry.Register(tools.NewSkillArchiveTool(skillStore))
 		// Restore is the way back from an archive; without it an archive would
-		// be a one-way door.
-		toolsRegistry.Register(tools.NewSkillRestoreTool(skillStore))
+		// be a one-way door. It honours the skill mode so a restore in propose
+		// mode never publishes into the prompt index.
+		toolsRegistry.Register(tools.NewSkillRestoreTool(skillStore, skillMode))
 	}
 	// OdooClaw Live: dev_* tools act on the Odoo instance bound to this channel.
 	// The Odoo module owns validation, permissions and the change ledger.

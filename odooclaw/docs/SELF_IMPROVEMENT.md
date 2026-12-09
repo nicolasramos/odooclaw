@@ -23,7 +23,7 @@ The self-improvement system is the second one. It follows the same logic as Herm
 | `skill_list` | none | Returns the active index only. |
 | `skill_rollback` | `slug`, `version` | Restores that body as a new version. History is append-only. |
 | `skill_archive` | `slug`, `reason` | Retires a skill without deleting anything. The reason is required and stored. |
-| `skill_restore` | `slug` | Brings an archived skill back to `active` and clears the archive stamp. The only way back from `skill_archive`. |
+| `skill_restore` | `slug` | Brings an archived skill back to the status the mode implies (`active` in auto, `proposed` in propose) and clears the archive stamp. The only way back from `skill_archive`. |
 | `session_close` | `subject`, `agreements`, `ids`, `procedure` | Writes the close record and proposes a skill when the procedure can be run again. |
 
 ## Prompt index
@@ -115,7 +115,7 @@ A skill can carry months of corrections, so there is still no delete tool. `skil
 - the `skills/learned/<slug>/SKILL.md` mirror is left untouched;
 - only the status changes to `archived`, which takes the skill out of both the active and the proposed index.
 
-A reason is required and stored with the skill (`archived_reason`, `archived_at`), because an archive that does not say why is indistinguishable from a mistake. Reversing it is `skill_restore`: it flips the skill back to `active`, clears the archive stamp and puts it in the index again — no history is lost in either direction. `skill_rollback` restores bodies, not the archive status, so it cannot undo an archive.
+A reason is required and stored with the skill (`archived_reason`, `archived_at`), because an archive that does not say why is indistinguishable from a mistake. Reversing it is `skill_restore`: it clears the archive stamp and returns the skill to the status the current mode implies — `active` in auto mode (back in the index), `proposed` in propose mode (still out of it) — so no history is lost in either direction and a restore never publishes text nobody reviewed. `skill_rollback` restores bodies, not the archive status, so it cannot undo an archive.
 
 Skills promoted from a session close and never published are the case this exists for: retire them with a reason instead of leaving `proposed` rows piling up.
 

@@ -140,7 +140,7 @@ func (f *fakeSkillStore) Archive(slug, reason string) (*memory.Skill, error) {
 	return skill, nil
 }
 
-func (f *fakeSkillStore) Restore(slug string) (*memory.Skill, error) {
+func (f *fakeSkillStore) Restore(slug, targetStatus string) (*memory.Skill, error) {
 	skill, ok := f.skills[slug]
 	if !ok {
 		return nil, memory.ErrSkillNotFound
@@ -148,7 +148,12 @@ func (f *fakeSkillStore) Restore(slug string) (*memory.Skill, error) {
 	if skill.Status != memory.SkillStatusArchived {
 		return skill, nil
 	}
-	skill.Status = memory.SkillStatusActive
+	switch targetStatus {
+	case memory.SkillStatusActive, memory.SkillStatusProposed:
+	default:
+		return nil, fmt.Errorf("invalid skill status %q", targetStatus)
+	}
+	skill.Status = targetStatus
 	skill.ArchivedAt = 0
 	skill.ArchiveReason = ""
 	return skill, nil
