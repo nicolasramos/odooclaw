@@ -979,7 +979,20 @@ func (al *AgentLoop) runAgentLoop(
 	// 1a. NRA-6014: index the message in the inspectable session registry so
 	// the session keeps a stable identity across channels and survives a
 	// gateway restart. No-op when the registry is not wired.
-	touchSessionRegistry(agent, opts)
+	// The id comes back so the turn carries it: tools that file something
+	// (artifacts) attach it to the session instead of guessing one.
+	sessionID, sessionDocument := touchSessionRegistry(agent, opts)
+	if sessionID != "" || sessionDocument != "" {
+		if opts.Metadata == nil {
+			opts.Metadata = make(map[string]string, 2)
+		}
+		if sessionID != "" {
+			opts.Metadata["session_id"] = sessionID
+		}
+		if sessionDocument != "" {
+			opts.Metadata["document"] = sessionDocument
+		}
+	}
 
 	// 1b. Deterministic STT path: if the message carries an attached voice note
 	// marker ("🎤 [Nota de voz: name (ID: N)]" injected by the mail_bot_odooclaw
