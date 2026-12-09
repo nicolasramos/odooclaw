@@ -64,7 +64,7 @@ func (t *SkillArchiveTool) Execute(ctx context.Context, args map[string]any) *To
 	}
 
 	return SilentResult(fmt.Sprintf(
-		"Archived skill %q at version %d (status %s). Nothing was deleted: the row, its version history and skills/learned/%s/SKILL.md are kept, and skill_rollback can still restore it. Reason: %s",
+		"Archived skill %q at version %d (status %s). Nothing was deleted: the row, its version history and skills/learned/%s/SKILL.md are kept, and skill_restore can bring it back. Reason: %s",
 		skill.Slug, skill.Version, skill.Status, skill.Slug, reason,
 	))
 }

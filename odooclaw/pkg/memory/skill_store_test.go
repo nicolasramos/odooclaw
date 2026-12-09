@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -324,5 +325,191 @@ func TestSkillStoreReopensExistingDatabase(t *testing.T) {
 	}
 	if got.Version != 1 || got.Body != "body" {
 		t.Fatalf("unexpected reopened skill: %+v", got)
+	}
+}
+
+// NRA-6015 fix 1: archiving must be reversible. Restore brings a retired skill
+// back and clears the archive stamp, so the skill returns to the index with the
+// record of why it was retired gone.
+func TestSkillStoreRestoreReversesArchive(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("retired-skill", "Retired", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Archive("retired-skill", "Superseded"); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+
+	restored, err := store.Restore("retired-skill", SkillStatusActive)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if restored.Status != SkillStatusActive {
+		t.Fatalf("status = %q, want %q", restored.Status, SkillStatusActive)
+	}
+	if restored.ArchivedAt != 0 || restored.ArchiveReason != "" {
+		t.Fatalf("restore must clear the archive stamp, got at=%d reason=%q", restored.ArchivedAt, restored.ArchiveReason)
+	}
+
+	// The archive stamp is cleared in the database too, not only in the
+	// returned struct: a second reader must see the same.
+	got, err := store.Get("retired-skill")
+	if err != nil {
+		t.Fatalf("get after restore: %v", err)
+	}
+	if got.ArchivedAt != 0 || got.ArchiveReason != "" {
+		t.Fatalf("the stored skill still carries an archive stamp: %+v", got)
+	}
+
+	// The restored skill is back in the active index.
+	active, err := store.List(SkillStatusActive)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	found := false
+	for _, row := range active {
+		if row.Slug == "retired-skill" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a restored skill must be in the active index: %+v", active)
+	}
+}
+
+// Restoring a skill that is not archived is a no-op that reports the current
+// status, so the caller is never told a skill was restored when it was already
+// live.
+func TestSkillStoreRestoreIsIdempotentForNonArchived(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("live-skill", "Live", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	restored, err := store.Restore("live-skill", SkillStatusActive)
+	if err != nil {
+		t.Fatalf("restore a live skill: %v", err)
+	}
+	if restored.Status != SkillStatusActive {
+		t.Fatalf("status = %q, want %q", restored.Status, SkillStatusActive)
+	}
+
+	if _, err := store.Restore("missing-skill", SkillStatusActive); !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("expected ErrSkillNotFound, got %v", err)
+	}
+}
+
+// NRA-6015 fix 4: Restore must honour the status the caller asks for, so a
+// restore in propose mode lands the skill back as proposed — out of the prompt
+// index — instead of publishing it as active.
+func TestSkillStoreRestoreToProposedStaysOutOfIndex(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("proposed-skill", "Proposed", "description", "body", SkillStatusProposed); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Archive("proposed-skill", "Superseded"); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+
+	restored, err := store.Restore("proposed-skill", SkillStatusProposed)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if restored.Status != SkillStatusProposed {
+		t.Fatalf("status = %q, want %q", restored.Status, SkillStatusProposed)
+	}
+	if restored.ArchivedAt != 0 || restored.ArchiveReason != "" {
+		t.Fatalf("restore must clear the archive stamp, got at=%d reason=%q", restored.ArchivedAt, restored.ArchiveReason)
+	}
+
+	// A skill restored as proposed must NOT be in the active index.
+	active, err := store.List(SkillStatusActive)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	for _, row := range active {
+		if row.Slug == "proposed-skill" {
+			t.Fatalf("a skill restored as proposed must stay out of the active index: %+v", active)
+		}
+	}
+}
+
+// Restore rejects an empty or unknown target status rather than silently
+// defaulting to active — a restore that publishes on a typo would be exactly
+// the defect this fix exists to prevent.
+func TestSkillStoreRestoreRejectsBadStatus(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("retired-skill", "Retired", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Archive("retired-skill", "Superseded"); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+
+	// "" is rejected (a restore must name its target); the rest are statuses the
+	// store does not know. Case and surrounding space are NOT in this list: the
+	// store deliberately normalises "ACTIVE " to active.
+	for _, bad := range []string{"", "   ", "published", "live", "retired"} {
+		if _, err := store.Restore("retired-skill", bad); err == nil {
+			t.Fatalf("restore with status %q must be rejected", bad)
+		}
+	}
+
+	// The rejected restores must not have changed the stored status.
+	got, err := store.Get("retired-skill")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Status != SkillStatusArchived {
+		t.Fatalf("a rejected restore must not change the status, got %q", got.Status)
+	}
+}
+
+// Archiving records when the skill was retired: updated_at must move, so the
+// row's last-modified stamp reflects the archive decision. The create and the
+// archive can land in the same wall-clock second, so the stored updated_at is
+// pushed into the past first to make the bump observable.
+func TestSkillStoreArchiveBumpsUpdatedAt(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("stamped-skill", "Stamped", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	db, err := sql.Open(sqliteDriver, store.DBPath())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE skills SET updated_at = 1 WHERE slug = ?`, "stamped-skill"); err != nil {
+		t.Fatalf("age the row: %v", err)
+	}
+
+	before, err := store.Get("stamped-skill")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if before.UpdatedAt != 1 {
+		t.Fatalf("seed updated_at = %d, want 1", before.UpdatedAt)
+	}
+
+	archived, err := store.Archive("stamped-skill", "Superseded")
+	if err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if archived.UpdatedAt <= 1 {
+		t.Fatalf("archive must bump updated_at, got %d", archived.UpdatedAt)
+	}
+
+	got, err := store.Get("stamped-skill")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.UpdatedAt <= 1 {
+		t.Fatalf("the stored updated_at must reflect the archive, got %d", got.UpdatedAt)
 	}
 }

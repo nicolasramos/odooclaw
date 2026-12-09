@@ -213,6 +213,36 @@ func TestSessionCloseToolReportsPromoterFailure(t *testing.T) {
 	}
 }
 
+// NRA-6015 fix 2: when the slug already exists as a live skill, the close must
+// not rewrite it — it reports that the live skill was left untouched.
+func TestSessionCloseToolReportsSkipForActiveSlug(t *testing.T) {
+	workspace := t.TempDir()
+	sessionStore := corememory.NewSessionMemoryStore(filepath.Join(workspace, "memory"))
+	skillStore := corememory.NewSkillStore(workspace)
+	if _, err := skillStore.Create("reconcile-bank-statement-lines", "Reconcile bank statement lines", "live skill", "Old body", corememory.SkillStatusActive); err != nil {
+		t.Fatalf("seed active skill: %v", err)
+	}
+	tool := NewSessionCloseTool(sessionStore, corememory.NewSkillPromoter(skillStore), true)
+	tool.SetMessageContext("whatsapp", "chat-3", "sender", nil)
+
+	result := tool.Execute(context.Background(), repeatableCloseArgs())
+	if result.IsError {
+		t.Fatalf("unexpected error: %s", result.ForLLM)
+	}
+
+	skill, err := skillStore.Get("reconcile-bank-statement-lines")
+	if err != nil {
+		t.Fatalf("get skill: %v", err)
+	}
+	if skill.Body != "Old body" || skill.Version != 1 {
+		t.Fatalf("the close rewrote a live skill: %+v", skill)
+	}
+	lower := strings.ToLower(result.ForLLM)
+	if !strings.Contains(lower, "untouched") || !strings.Contains(lower, "active") {
+		t.Fatalf("the close must say the live skill was left untouched: %s", result.ForLLM)
+	}
+}
+
 func TestSessionCloseToolRequiresSubject(t *testing.T) {
 	tool, _, _, _ := newSessionCloseFixture(t, true)
 

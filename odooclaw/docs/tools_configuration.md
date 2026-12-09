@@ -351,6 +351,7 @@ facts still belong to memory, not to skills.
 | `skill_list`     | none                                   | Index of active learned skills.                                               |
 | `skill_rollback` | `slug`, `version`                      | Restores an earlier body as a new version; history is append-only.            |
 | `skill_archive`  | `slug`, `reason`                       | Retires a skill without deleting anything: keeps the row, every version and the mirror, and drops it out of the index. |
+| `skill_restore`  | `slug`                                 | Brings an archived skill back to the status the mode implies (`active` in auto, `proposed` in propose) and clears the archive stamp; the only way back from `skill_archive`. |
 | `session_close`  | `subject`, `agreements?`, `ids?`, `procedure?` | Writes the close record (agreements, ids touched, procedure) into the session memory and proposes a `proposed` skill when the procedure has two or more ordered steps. |
 
 Slugs must match `^[a-z0-9][a-z0-9-]{2,63}$`. In `propose` mode writes still
