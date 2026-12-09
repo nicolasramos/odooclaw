@@ -6,6 +6,10 @@ OdooClaw is a specialized version of PicoClaw, tailored for integration with **O
 
 ### 1. Core Configuration
   - [General Configuration (JSON)](CONFIGURATION.md): Detailed structure of the `config.json` file.
+  - [Channels](CHANNELS.md): Telegram, Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ and the Odoo channel, with the `allow_from` and `group_trigger` rules.
+  - [Models](MODELS.md): which model answers, how to swap chat and vision models, load balancing, acceleration.
+  - [Command Reference](COMMANDS.md): every `odooclaw` subcommand and flag.
+  - [Operations](OPERATIONS.md): start, stop, systemd, Docker, update and backup.
   - [Guia completa Doodba (ES)](GUIA_DOODBA_PUESTA_EN_MARCHA_ES.md): Instalacion, configuracion, uso y cambios de `config.json` paso a paso.
   - [Complete Doodba Guide (EN)](GUIDE_DOODBA_SETUP_EN.md): Installation, configuration, usage and `config.json` changes step by step.
   - [Engram Internal Memory in Docker/Doodba](ENGRAM_DOCKER_DOODBA.md): Install and enable Engram as an internal strategic-memory MCP server in Docker/Doodba.
@@ -19,6 +23,7 @@ OdooClaw is a specialized version of PicoClaw, tailored for integration with **O
 - [Browser Extension Distribution](BROWSER_EXTENSION_DISTRIBUTION.md): Internal packaging, dual-browser ZIP artifacts, and store-readiness notes.
 - [Doodba Minimal Stack Example](DOODBA_MINIMAL_STACK_EXAMPLE.md): Copy/paste-ready files for `prod.yaml`, env variables, minimal OdooClaw config, and Redis-backed baseline.
 - [SQLite Memory Backend](SQLITE_MEMORY.md): HOT + COLD memory architecture, runtime paths, retrieval behavior, and historical memory tools.
+- [Self-Improvement System](SELF_IMPROVEMENT.md): agent-managed skills with the Hermes logic (index in the prompt, on-demand body, versioning and rollback), backed by SQLite.
 - [Odoo Chat Memory QA Guide](ODOO_CHAT_MEMORY_QA.md): Manual end-to-end validation scenarios from Odoo Discuss (scope isolation, temporal facts, explainability, and Odoo source-of-truth checks).
 
 ### 3. Business Operations Guides

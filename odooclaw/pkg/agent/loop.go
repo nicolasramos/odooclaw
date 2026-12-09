@@ -35,6 +35,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/skills"
 	"github.com/nicolasramos/odooclaw/pkg/state"
 	"github.com/nicolasramos/odooclaw/pkg/tools"
+	"github.com/nicolasramos/odooclaw/pkg/tools/selection"
 	"github.com/nicolasramos/odooclaw/pkg/utils"
 )
 
@@ -224,6 +225,22 @@ func registerSharedTools(
 		agent.Tools.Register(tools.NewMemorySetPendingTool(sessionMemStore))
 		agent.Tools.Register(tools.NewMemoryClearPendingTool(sessionMemStore))
 
+		// NRA-6015: closing a session writes its close record and, when that
+		// record documents a repeatable procedure, proposes a learned skill.
+		// The promoter is the same store the skill_* tools write to, so a
+		// proposal lands next to the skills the model already has — as proposed.
+		var skillPromoter tools.SkillPromoter
+		if agent.ContextBuilder != nil {
+			if skillStore := agent.ContextBuilder.SkillStore(); skillStore != nil {
+				skillPromoter = corememory.NewSkillPromoter(skillStore)
+			}
+		}
+		agent.Tools.Register(tools.NewSessionCloseTool(
+			sessionMemStore,
+			skillPromoter,
+			cfg.Tools.Skills.SelfImprovement.PromoteOnSessionCloseEnabled(),
+		))
+
 		// Skill discovery and installation tools
 		registryMgr := skills.NewRegistryManagerFromConfig(skills.RegistryConfig{
 			MaxConcurrentSearches: cfg.Tools.Skills.MaxConcurrentSearches,
@@ -330,6 +347,18 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 								"name":     mcpTool.Name(),
 							})
 					}
+				}
+			}
+			if serverName := odooMCPServerName(mcpManager); serverName != "" {
+				// The generic odoo_write is too free-form for a small model:
+				// give it the common business operations with the search and
+				// the write already built.
+				for _, agentID := range agentIDs {
+					agent, ok := al.registry.GetAgent(agentID)
+					if !ok {
+						continue
+					}
+					agent.Tools.Register(tools.NewOdooSetLineQuantityTool(mcpManager, serverName))
 				}
 			}
 			logger.InfoCF("agent", "MCP tools registered successfully",
@@ -482,7 +511,7 @@ func (al *AgentLoop) wireOdooAllowlistCacheResetter(mcpManager *mcp.Manager) {
 // odooMCPServerName returns the connected MCP server name for the Odoo MCP
 // (config may key it as "odoo-mcp" or "odoo-manager"), or "" if not connected.
 func odooMCPServerName(m *mcp.Manager) string {
-	for _, name := range []string{"odoo-mcp", "odoo-manager"} {
+	for _, name := range []string{"odoo-mcp", "odoo-manager", "odoo_manager", "odoo"} {
 		if _, ok := m.GetServer(name); ok {
 			return name
 		}
@@ -947,6 +976,11 @@ func (al *AgentLoop) runAgentLoop(
 	// 1. Update tool contexts
 	al.updateToolContexts(agent, opts.Channel, opts.ChatID)
 
+	// 1a. NRA-6014: index the message in the inspectable session registry so
+	// the session keeps a stable identity across channels and survives a
+	// gateway restart. No-op when the registry is not wired.
+	touchSessionRegistry(agent, opts)
+
 	// 1b. Deterministic STT path: if the message carries an attached voice note
 	// marker ("🎤 [Nota de voz: name (ID: N)]" injected by the mail_bot_odooclaw
 	// addon), transcribe it HERE and replace the marker-only message with the
@@ -1195,6 +1229,9 @@ func (al *AgentLoop) runLLMIteration(
 ) (string, int, error) {
 	iteration := 0
 	var finalContent string
+	// outcomes keeps what the tools of this run really returned, so the final
+	// answer can be checked against actions the engine actually performed.
+	var outcomes []toolOutcome
 
 	for iteration < agent.MaxIterations {
 		iteration++
@@ -1208,21 +1245,47 @@ func (al *AgentLoop) runLLMIteration(
 
 		// Build tool definitions
 		providerToolDefs := agent.Tools.ToProviderDefs()
+		catalogueSize := len(providerToolDefs)
 
-		// Tool retrieval: when the tool set exceeds the provider's limit,
-		// select only the top-K most relevant tools for the current user query.
-		// Small local models (fine-tuned on ~5 tools per example) need a very
-		// tight cap. Cloud models (OpenAI, Anthropic) have a hard ceiling of
-		// 128 tools — when OdooClaw exposes 133+ tools, cloud providers reject
-		// the request with "array too long". Use a larger top-N for cloud to
-		// preserve coverage while staying under the provider limit. The cloud
-		// cap is configurable per model (max_cloud_tools_in_prompt).
-		// Local small models are unaffected — their cap stays fixed at 5.
-		isLocal := isLocalSmallModel(agent.Model)
-		maxTools := resolveMaxTools(agent, isLocal)
-		if maxTools > 0 && len(providerToolDefs) > maxTools {
-			query := lastUserMessageText(messages)
-			providerToolDefs = retrieveToolDefs(agent, providerToolDefs, query, maxTools)
+		// Dynamic selection (tools.selection.mode=dynamic, the default):
+		// build the short list for this turn from the message, the recent
+		// tools and the workspace areas. The registry keeps the full
+		// catalogue, so a tool left out of the list can still be called by
+		// name and find_tools can search it.
+		//
+		// mode=all keeps the legacy path below untouched: the whole
+		// catalogue goes to the model, capped only when a per-model
+		// max_tools is configured.
+		if agent.ToolSelectionMode == selection.ModeDynamic {
+			// One telemetry line per turn, not per iteration; the
+			// selection still runs each iteration so tools used mid-turn
+			// pick up the recency bonus.
+			providerToolDefs = applyToolSelection(agent, providerToolDefs, messages, iteration == 1)
+		} else {
+			// Tool retrieval: when the tool set exceeds the provider's limit,
+			// select only the top-K most relevant tools for the current user query.
+			// Small local models (fine-tuned on ~5 tools per example) need a very
+			// tight cap. Cloud models (OpenAI, Anthropic) have a hard ceiling of
+			// 128 tools; when OdooClaw exposes 133+ tools, cloud providers reject
+			// the request with "array too long". Use a larger top-N for cloud to
+			// preserve coverage while staying under the provider limit. The cloud
+			// cap is configurable per model (max_cloud_tools_in_prompt).
+			// Local small models are unaffected; their cap stays fixed at 5.
+			isLocal := isLocalSmallModel(agent.Model)
+			maxTools := resolveMaxTools(agent, isLocal)
+			if maxTools > 0 && len(providerToolDefs) > maxTools {
+				query := lastUserMessageText(messages)
+				providerToolDefs = retrieveToolDefs(agent, providerToolDefs, query, maxTools)
+			}
+			if iteration == 1 {
+				logger.InfoCF("agent", "tool selection", map[string]any{
+					"agent_id":           agent.ID,
+					"mode":               selection.ModeAll,
+					"offered":            len(providerToolDefs),
+					"total":              catalogueSize,
+					"saved_schema_chars": 0,
+				})
+			}
 		}
 
 		// Log LLM request details
@@ -1417,6 +1480,10 @@ func (al *AgentLoop) runLLMIteration(
 			// point include the tool results; the caller's copy does not
 			// (append may reallocate the backing array).
 			finalContent = addOdooRecordLinks(messages, finalContent)
+			// Veracity guard: never deliver a claim of work this run did not
+			// perform. Same placement as the link pass, for the same reason:
+			// outcomes were collected while the tools ran.
+			finalContent = al.guardFinalClaims(agent, opts, finalContent, outcomes)
 			logger.InfoCF("agent", "LLM response without tool calls (direct answer)",
 				map[string]any{
 					"agent_id":      agent.ID,
@@ -1566,6 +1633,14 @@ func (al *AgentLoop) runLLMIteration(
 				contentForLLM = toolResult.Err.Error()
 			}
 
+			// Record the outcome before it becomes context: the claims guard
+			// needs the real name and payload of every dev tool call.
+			outcomes = append(outcomes, toolOutcome{
+				Name:    tc.Name,
+				Content: contentForLLM,
+				IsError: toolResult.IsError,
+			})
+
 			toolResultMsg := providers.Message{
 				Role:       "tool",
 				Content:    contentForLLM,
@@ -1706,8 +1781,8 @@ func (al *AgentLoop) rlmAutoCapture(agent *AgentInstance, toolName, content stri
 
 	if result != nil && !result.IsError {
 		logger.DebugCF("agent", "RLM: auto-captured tool output", map[string]any{
-			"tool":    toolName,
-			"key":     key,
+			"tool":        toolName,
+			"key":         key,
 			"content_len": len(content),
 		})
 	}
@@ -2249,6 +2324,17 @@ func (al *AgentLoop) summarizeSession(agent *AgentInstance, sessionKey string) {
 	}
 
 	if finalSummary != "" {
+		// NRA-6014: before the history is cut, preserve the structured state
+		// (agreements, ids, pending changes) of the dropped turns on the
+		// session record, so compaction has a criterion instead of amnesia.
+		if agent.Registry != nil {
+			if err := agent.Registry.CompactBySessionKey(sessionKey, toSummarize); err != nil {
+				logger.WarnCF("agent", "session registry compaction failed", map[string]any{
+					"session": sessionKey,
+					"error":   err.Error(),
+				})
+			}
+		}
 		agent.Sessions.SetSummary(sessionKey, finalSummary)
 		agent.Sessions.TruncateHistory(sessionKey, 4)
 		agent.Sessions.Save(sessionKey)

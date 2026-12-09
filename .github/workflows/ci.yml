@@ -117,16 +117,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate embedded skills
-        run: make generate
-
+      # The checks run BEFORE 'make generate' on purpose: regenerating first
+      # rewrites the embedded copy from the source, so a stale committed copy
+      # could never be detected — it was regenerated away. The job must diff the
+      # tree exactly as committed.
       - name: Check source and embedded match
         run: |
           set -euo pipefail
           # diff -rq must be empty — no extra files, no content differences
           diff -rq workspace cmd/odooclaw/internal/onboard/workspace || {
             echo "::error::Divergence detected: source tree (odooclaw/workspace) and embedded copy differ."
-            echo "The embedded copy must be regenerated via 'make generate'."
+            echo "The embedded copy must be regenerated via 'make generate' and committed."
             exit 1
           }
 
@@ -140,3 +141,16 @@ jobs:
             echo "The source (odooclaw/workspace) removed odoo-manager; the embedded copy must not resurrect it."
             exit 1
           fi
+
+      - name: Generate embedded skills
+        run: make generate
+
+      - name: Check generator reproduces the committed tree
+        run: |
+          set -euo pipefail
+          # After regenerating, the tree must still match what was committed:
+          # the generator is deterministic and the committed copy is in sync.
+          git diff --exit-code -- cmd/odooclaw/internal/onboard/workspace || {
+            echo "::error::'make generate' produced a different tree than the committed one."
+            exit 1
+          }

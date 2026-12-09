@@ -32,7 +32,7 @@ func DefaultConfig() *Config {
 				Model:               "",
 				MaxTokens:           32768,
 				Temperature:         nil, // nil means use provider default
-				MaxToolIterations:   50,
+				MaxToolIterations:   120,
 			},
 		},
 		Bindings: []AgentBinding{},
@@ -377,10 +377,23 @@ func DefaultConfig() *Config {
 					MaxSize:    50,
 					TTLSeconds: 300,
 				},
+				SelfImprovement: SkillsSelfImprovementConfig{
+					Mode: "auto",
+				},
 			},
 			MCP: MCPConfig{
-				Enabled: false,
+				Enabled: true,
 				Servers: map[string]MCPServerConfig{},
+			},
+			Selection: ToolsSelectionConfig{
+				Mode:     "dynamic",
+				MaxTools: 14,
+				Always: []string{
+					"dev_view",
+					"dev_get_fields",
+					"odoo_search_read",
+					"odoo_write",
+				},
 			},
 		},
 		Heartbeat: HeartbeatConfig{

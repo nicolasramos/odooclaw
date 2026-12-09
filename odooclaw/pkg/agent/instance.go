@@ -10,10 +10,12 @@ import (
 
 	"github.com/nicolasramos/odooclaw/pkg/config"
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	corememory "github.com/nicolasramos/odooclaw/pkg/memory"
 	"github.com/nicolasramos/odooclaw/pkg/providers"
 	"github.com/nicolasramos/odooclaw/pkg/routing"
 	"github.com/nicolasramos/odooclaw/pkg/session"
 	"github.com/nicolasramos/odooclaw/pkg/tools"
+	"github.com/nicolasramos/odooclaw/pkg/tools/selection"
 )
 
 // AgentInstance represents a fully configured agent with its own workspace,
@@ -30,6 +32,10 @@ type AgentInstance struct {
 	ContextWindow  int
 	Provider       providers.LLMProvider
 	Sessions       *session.SessionManager
+	// Registry is the inspectable session registry (NRA-6014): stable ids,
+	// cross-channel continuity and isolation per user + workspace. Nil when
+	// not wired; every touch degrades to a no-op in that case.
+	Registry       *session.Registry
 	ContextBuilder *ContextBuilder
 	Tools          *tools.ToolRegistry
 	Subagents      *config.SubagentsConfig
@@ -54,6 +60,18 @@ type AgentInstance struct {
 	// ToolMode, when set, overrides the name-based heuristic for how tool
 	// definitions are delivered: "native" (OpenAI tools array) or "text".
 	ToolMode string
+
+	// Tool selection (tools.selection in config). Mode is "dynamic" (short
+	// list per turn, default) or "all" (whole catalogue, legacy).
+	ToolSelectionMode     string
+	ToolSelectionMaxTools int
+	ToolSelectionAlways   []string
+	ToolSelectionAreas    []string
+
+	// SkillSteering keeps skill_list/skill_view (and skill_write on learning
+	// intent) in the short list regardless of per-turn scoring. Resolved from
+	// tools.skills.steering, default true.
+	SkillSteering bool
 }
 
 // NewAgentInstance creates an agent instance from config.
@@ -89,8 +107,25 @@ func NewAgentInstance(
 	toolsRegistry.Register(tools.NewEditFileTool(workspace, restrict, allowWritePaths))
 	toolsRegistry.Register(tools.NewAppendFileTool(workspace, restrict, allowWritePaths))
 
+	// find_tools searches the whole catalogue and is the escape hatch for the
+	// dynamic short list, so it is only registered when selection is enabled.
+	toolSelection := resolveToolSelection(cfg)
+	if toolSelection.Mode == selection.ModeDynamic {
+		toolsRegistry.Register(tools.NewFindToolsTool(toolsRegistry))
+	}
+
 	sessionsDir := filepath.Join(workspace, "sessions")
 	sessionsManager := session.NewSessionManager(sessionsDir)
+	// NRA-6014: inspectable session registry (SQLite) beside the JSON files.
+	// A failure here degrades to a nil registry: message processing must not
+	// depend on the index.
+	sessionRegistry, registryErr := session.OpenRegistry(filepath.Join(sessionsDir, "sessions.sqlite"))
+	if registryErr != nil {
+		logger.WarnCF("agent", "session registry unavailable", map[string]any{
+			"workspace": workspace,
+			"error":     registryErr.Error(),
+		})
+	}
 
 	contextWindowTokens := 800000 // default
 	if defaults.ContextWindowTokens != nil {
@@ -101,16 +136,65 @@ func NewAgentInstance(
 		toolResultMaxChars = *defaults.ToolResultMaxChars
 	}
 	contextBuilder := NewContextBuilder(workspace, contextWindowTokens, toolResultMaxChars)
+	contextBuilder.SetMaxHistoryMessages(cfg.Tools.History.GetMaxMessages())
 	// Local small models need a minimal system prompt. Wire the resolved model
 	// so BuildSystemPrompt can switch to the compact prompt for them.
 	contextBuilder.SetModel(model)
 	contextBuilder.SetToolMode(modelToolMode(cfg, model))
+	// NRA-6017: one narrative per session. The steering block appears once
+	// the session has ledger activity; tools.claims.steering turns it off.
+	contextBuilder.SetNarrativeSteering(cfg.Tools.Claims.SteeringEnabled())
 	contextBuilder.InvalidateCache()
 
 	// NRA-3845: the knowledge base must live in the process that serves the
 	// user. Register knowledge_add as a core tool and attach the retrieval
 	// engine to the registry so tool selection can use KB-driven relevance.
 	toolsRegistry.Register(tools.NewKnowledgeAddTool(contextBuilder.Knowledge()))
+
+	// Self-improvement: the agent writes its own skills during work. The
+	// store is shared with the context builder so the prompt index and the
+	// skill_* tools always see the same rows.
+	if cfg.Tools.Skills.SelfImprovement.IsEnabled() {
+		skillStore := corememory.NewSkillStore(workspace)
+		contextBuilder.SetSkillStore(skillStore)
+		contextBuilder.SetSkillSteering(cfg.Tools.Skills.SelfImprovement.SteeringEnabled())
+		skillMode := cfg.Tools.Skills.SelfImprovement.EffectiveMode()
+		toolsRegistry.Register(tools.NewSkillWriteTool(skillStore, skillMode))
+		toolsRegistry.Register(tools.NewSkillPatchTool(skillStore, skillMode))
+		toolsRegistry.Register(tools.NewSkillViewTool(skillStore))
+		toolsRegistry.Register(tools.NewSkillListTool(skillStore))
+		toolsRegistry.Register(tools.NewSkillRollbackTool(skillStore))
+		// Archiving is the only retirement a learned skill has, and it is not a
+		// delete: the row, its versions and the mirror stay.
+		toolsRegistry.Register(tools.NewSkillArchiveTool(skillStore))
+	}
+	// OdooClaw Live: dev_* tools act on the Odoo instance bound to this channel.
+	// The Odoo module owns validation, permissions and the change ledger.
+	if cfg != nil && cfg.Channels.Odoo.Enabled {
+		odooURL := os.Getenv("ODOO_URL")
+		if odooURL == "" {
+			odooURL = "http://odoo:8069"
+		}
+		devClient := tools.NewDevClient(odooURL, cfg.Channels.Odoo.WebhookToken)
+		// The target Odoo series is session data: the generated modules'
+		// manifest version follows it unless a request overrides it.
+		devClient.TargetVersion = os.Getenv("ODOOCLAW_ODOO_VERSION")
+		toolsRegistry.Register(tools.NewDevGetContextTool(devClient))
+		toolsRegistry.Register(tools.NewDevGetFieldsTool(devClient))
+		toolsRegistry.Register(tools.NewDevInspectViewTool(devClient))
+		toolsRegistry.Register(tools.NewDevAddFieldToViewTool(devClient))
+		toolsRegistry.Register(tools.NewDevSetViewFieldVisibilityTool(devClient))
+		toolsRegistry.Register(tools.NewDevViewTool(devClient))
+		toolsRegistry.Register(tools.NewDevReportTool(devClient))
+		toolsRegistry.Register(tools.NewDevAutomationTool(devClient))
+		toolsRegistry.Register(tools.NewDevACLTool(devClient))
+		toolsRegistry.Register(tools.NewDevComposeTool(devClient))
+		toolsRegistry.Register(tools.NewDevImportTool(devClient))
+		toolsRegistry.Register(tools.NewDevProposeChangeTool(devClient))
+		toolsRegistry.Register(tools.NewDevApplyChangeTool(devClient))
+		toolsRegistry.Register(tools.NewDevDiffTool(devClient))
+		toolsRegistry.Register(tools.NewDevRollbackTool(devClient))
+	}
 	if engine, err := tools.NewRetrievalEngine(tools.NewSynonymRewriter()); err == nil {
 		if err := engine.IndexTools(toolsRegistry); err != nil {
 			logger.WarnCF("agent", "Failed to index tools for retrieval", map[string]any{"error": err.Error()})
@@ -134,7 +218,7 @@ func NewAgentInstance(
 
 	maxIter := defaults.MaxToolIterations
 	if maxIter == 0 {
-		maxIter = 20
+		maxIter = 120
 	}
 
 	maxTokens := defaults.MaxTokens
@@ -232,26 +316,32 @@ func NewAgentInstance(
 	}
 
 	return &AgentInstance{
-		ID:             agentID,
-		Name:           agentName,
-		Model:          model,
-		Fallbacks:      fallbacks,
-		Workspace:      workspace,
-		MaxIterations:  maxIter,
-		MaxTokens:      maxTokens,
-		Temperature:    temperature,
-		ContextWindow:  maxTokens,
-		Provider:       provider,
-		Sessions:       sessionsManager,
-		ContextBuilder: contextBuilder,
-		Tools:          toolsRegistry,
-		Subagents:      subagents,
-		SkillsFilter:   skillsFilter,
-		Candidates:     candidates,
-		PromptToolsInText: promptToolsInText,
+		ID:                    agentID,
+		Name:                  agentName,
+		Model:                 model,
+		Fallbacks:             fallbacks,
+		Workspace:             workspace,
+		MaxIterations:         maxIter,
+		MaxTokens:             maxTokens,
+		Temperature:           temperature,
+		ContextWindow:         maxTokens,
+		Provider:              provider,
+		Sessions:              sessionsManager,
+		Registry:              sessionRegistry,
+		ContextBuilder:        contextBuilder,
+		Tools:                 toolsRegistry,
+		Subagents:             subagents,
+		SkillsFilter:          skillsFilter,
+		Candidates:            candidates,
+		PromptToolsInText:     promptToolsInText,
 		MaxCloudToolsInPrompt: maxCloudToolsInPrompt,
-		MaxTools: maxTools,
-		ToolMode: toolMode,
+		MaxTools:              maxTools,
+		ToolMode:              toolMode,
+		ToolSelectionMode:     toolSelection.Mode,
+		ToolSelectionMaxTools: toolSelection.MaxTools,
+		ToolSelectionAlways:   toolSelection.Always,
+		ToolSelectionAreas:    toolSelection.Areas,
+		SkillSteering:         cfg.Tools.Skills.SelfImprovement.SteeringEnabled(),
 	}
 }
 

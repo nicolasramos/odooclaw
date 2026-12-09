@@ -241,6 +241,46 @@ func TestLoadConfig_EngramMCPServerCanBeSetFromEnv(t *testing.T) {
 	}
 }
 
+func TestDefaultConfig_ToolSelection(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Tools.Selection.Mode != "dynamic" {
+		t.Fatalf("selection mode = %q, want dynamic", cfg.Tools.Selection.Mode)
+	}
+	if cfg.Tools.Selection.MaxTools != 14 {
+		t.Fatalf("selection max_tools = %d, want 14", cfg.Tools.Selection.MaxTools)
+	}
+	want := []string{"dev_view", "dev_get_fields", "odoo_search_read", "odoo_write"}
+	if strings.Join(cfg.Tools.Selection.Always, ",") != strings.Join(want, ",") {
+		t.Fatalf("selection always = %v, want %v", cfg.Tools.Selection.Always, want)
+	}
+	if len(cfg.Tools.Selection.Areas) != 0 {
+		t.Fatalf("selection areas = %v, want empty", cfg.Tools.Selection.Areas)
+	}
+}
+
+func TestLoadConfig_ToolSelection(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	data := `{"tools":{"selection":{"mode":"all","max_tools":30,"always":["read_file"],"areas":["sales","accounting"]}}}`
+	if err := os.WriteFile(configPath, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	sel := cfg.Tools.Selection
+	if sel.Mode != "all" || sel.MaxTools != 30 {
+		t.Fatalf("selection = %+v", sel)
+	}
+	if len(sel.Always) != 1 || sel.Always[0] != "read_file" {
+		t.Fatalf("always = %v", sel.Always)
+	}
+	if len(sel.Areas) != 2 || sel.Areas[0] != "sales" {
+		t.Fatalf("areas = %v", sel.Areas)
+	}
+}
+
 func TestMCPServerConfig_AutoRegistersByDefault(t *testing.T) {
 	var cfg MCPServerConfig
 	if cfg.ExcludeFromAutoRegister {

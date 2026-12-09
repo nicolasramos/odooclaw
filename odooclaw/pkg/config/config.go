@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"github.com/caarlos0/env/v11"
@@ -264,6 +265,34 @@ type OdooConfig struct {
 	// assistant that starts talking before anyone asked for it should be an
 	// explicit decision, not something a deploy switches on by accident.
 	Proactive ProactiveConfig `json:"proactive"`
+	// Pipeline configures the operational queue: a customer writes on a record
+	// and the bot observes, drafts or answers according to the Odoo pipeline.
+	// Off by default, like proactivity.
+	Pipeline PipelineConfig `json:"pipeline"`
+}
+
+// PipelineConfig configures the operational pipeline queue.
+type PipelineConfig struct {
+	// Enabled mounts POST /odooclaw/job and starts the queue.
+	Enabled bool `json:"enabled" env:"ODOOCLAW_ODOO_PIPELINE_ENABLED"`
+	// TimeoutSeconds bounds one job. 0 uses the queue default (2 minutes).
+	TimeoutSeconds int `json:"timeout_seconds" env:"ODOOCLAW_ODOO_PIPELINE_TIMEOUT_SECONDS"`
+	// FinishURL is the Odoo endpoint that applies a run's outcome. Empty derives
+	// it from ODOO_URL.
+	FinishURL string `json:"finish_url" env:"ODOOCLAW_ODOO_PIPELINE_FINISH_URL"`
+	// Multimodal reads pictures and voice notes before the agent answers.
+	// Off by default: without a model, the job runs with the text it has.
+	Multimodal MultimodalConfig `json:"multimodal"`
+}
+
+// MultimodalConfig points at an OpenAI-compatible model that accepts images
+// and audio (the LFM3 Omni family does both through the same endpoint).
+type MultimodalConfig struct {
+	Enabled        bool   `json:"enabled" env:"ODOOCLAW_ODOO_PIPELINE_MULTIMODAL_ENABLED"`
+	APIBase        string `json:"api_base" env:"ODOOCLAW_ODOO_PIPELINE_MULTIMODAL_API_BASE"`
+	APIKey         string `json:"api_key" env:"ODOOCLAW_ODOO_PIPELINE_MULTIMODAL_API_KEY"`
+	Model          string `json:"model" env:"ODOOCLAW_ODOO_PIPELINE_MULTIMODAL_MODEL"`
+	TimeoutSeconds int    `json:"timeout_seconds" env:"ODOOCLAW_ODOO_PIPELINE_MULTIMODAL_TIMEOUT_SECONDS"`
 }
 
 // ProactiveConfig configures the proactive assistance engine.
@@ -719,20 +748,133 @@ type MediaCleanupConfig struct {
 }
 
 type ToolsConfig struct {
-	AllowReadPaths  []string           `json:"allow_read_paths"  env:"ODOOCLAW_TOOLS_ALLOW_READ_PATHS"`
-	AllowWritePaths []string           `json:"allow_write_paths" env:"ODOOCLAW_TOOLS_ALLOW_WRITE_PATHS"`
-	Web             WebToolsConfig     `json:"web"`
-	Cron            CronToolsConfig    `json:"cron"`
-	Exec            ExecConfig         `json:"exec"`
-	Skills          SkillsToolsConfig  `json:"skills"`
-	MediaCleanup    MediaCleanupConfig `json:"media_cleanup"`
-	MCP             MCPConfig          `json:"mcp"`
+	AllowReadPaths  []string             `json:"allow_read_paths"  env:"ODOOCLAW_TOOLS_ALLOW_READ_PATHS"`
+	AllowWritePaths []string             `json:"allow_write_paths" env:"ODOOCLAW_TOOLS_ALLOW_WRITE_PATHS"`
+	Web             WebToolsConfig       `json:"web"`
+	Cron            CronToolsConfig      `json:"cron"`
+	Exec            ExecConfig           `json:"exec"`
+	Skills          SkillsToolsConfig    `json:"skills"`
+	MediaCleanup    MediaCleanupConfig   `json:"media_cleanup"`
+	MCP             MCPConfig            `json:"mcp"`
+	Selection       ToolsSelectionConfig `json:"selection"`
+	Claims          ClaimsGuardConfig    `json:"claims"`
+	History         ToolsHistoryConfig   `json:"history"`
+}
+
+// DefaultMaxHistoryMessages caps the conversation history sent to the model
+// when tools.history.max_messages is unset. A long chatter thread otherwise
+// overflows the context window and the run answers "Context window exceeded"
+// instead of the user.
+const DefaultMaxHistoryMessages = 40
+
+// ToolsHistoryConfig controls how much conversation history reaches the model.
+type ToolsHistoryConfig struct {
+	// MaxMessages is the most history messages kept per request, system
+	// prompt excluded. 0 means DefaultMaxHistoryMessages; a negative value
+	// disables the cap.
+	MaxMessages int `json:"max_messages" env:"ODOOCLAW_TOOLS_HISTORY_MAX_MESSAGES"`
+}
+
+// GetMaxMessages returns the effective history cap: the configured value, or
+// DefaultMaxHistoryMessages when it is unset.
+func (c ToolsHistoryConfig) GetMaxMessages() int {
+	if c.MaxMessages == 0 {
+		return DefaultMaxHistoryMessages
+	}
+	return c.MaxMessages
+}
+
+// ClaimsGuardConfig controls the veracity guard on the final answer. The guard
+// replaces (or annotates) an answer that claims a change the run never applied.
+type ClaimsGuardConfig struct {
+	// Guard enables the check. Unset means enabled: a nil value keeps the
+	// product rule on for configs that predate this field.
+	Guard *bool `json:"guard,omitempty" env:"ODOOCLAW_TOOLS_CLAIMS_GUARD"`
+	// Steering keeps the one-narrative-per-session instruction in front of
+	// the model once the session has ledger activity. Unset means enabled.
+	Steering *bool `json:"steering,omitempty" env:"ODOOCLAW_TOOLS_CLAIMS_STEERING"`
+}
+
+// Enabled reports the effective value of the guard.
+func (c ClaimsGuardConfig) Enabled() bool {
+	return c.Guard == nil || *c.Guard
+}
+
+// SteeringEnabled reports the effective value of the narrative steering.
+func (c ClaimsGuardConfig) SteeringEnabled() bool {
+	return c.Steering == nil || *c.Steering
+}
+
+// ToolsSelectionConfig controls the per-turn short tool list. The full
+// catalogue is always loaded in the registry; this only decides what is
+// shown to the model on each turn.
+type ToolsSelectionConfig struct {
+	// Mode is "dynamic" (short list per turn, the default) or "all"
+	// (every registered tool, the legacy behaviour).
+	Mode string `json:"mode" env:"ODOOCLAW_TOOLS_SELECTION_MODE"`
+	// MaxTools caps the short list. 0 means the built-in default (14).
+	MaxTools int `json:"max_tools" env:"ODOOCLAW_TOOLS_SELECTION_MAX_TOOLS"`
+	// Always lists tool names that must never be missing from the short
+	// list. find_tools is added automatically when registered.
+	Always []string `json:"always" env:"ODOOCLAW_TOOLS_SELECTION_ALWAYS"`
+	// Areas lists the workspace's active functional areas (accounting,
+	// sales, inventory...). When empty, tools are not filtered by area.
+	Areas []string `json:"areas" env:"ODOOCLAW_TOOLS_SELECTION_AREAS"`
 }
 
 type SkillsToolsConfig struct {
-	Registries            SkillsRegistriesConfig `json:"registries"`
-	MaxConcurrentSearches int                    `json:"max_concurrent_searches" env:"ODOOCLAW_SKILLS_MAX_CONCURRENT_SEARCHES"`
-	SearchCache           SearchCacheConfig      `json:"search_cache"`
+	Registries            SkillsRegistriesConfig      `json:"registries"`
+	MaxConcurrentSearches int                         `json:"max_concurrent_searches" env:"ODOOCLAW_SKILLS_MAX_CONCURRENT_SEARCHES"`
+	SearchCache           SearchCacheConfig           `json:"search_cache"`
+	SelfImprovement       SkillsSelfImprovementConfig `json:"self_improvement"`
+}
+
+// SkillsSelfImprovementConfig controls the learned-skill store: the agent can
+// write, patch, list, view and roll back its own skills during work.
+type SkillsSelfImprovementConfig struct {
+	// Enabled turns the skill_* tools and the "Learned skills" prompt index
+	// on. Unset means enabled, the product default.
+	Enabled *bool `json:"enabled,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_ENABLED"`
+	// Mode is "auto" (default: writes are active immediately) or "propose"
+	// (new skills and patches are stored as proposed and stay out of the
+	// prompt index until promoted).
+	Mode string `json:"mode" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_MODE"`
+	// Steering keeps the skill_* tools in front of the model when the store
+	// has content and when the user message asks to learn something, instead
+	// of leaving them to per-turn scoring. Unset means enabled.
+	Steering *bool `json:"steering,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_STEERING"`
+	// PromoteOnSessionClose decides whether closing a session can turn its
+	// procedure into a proposed skill. Unset means enabled; false makes a
+	// close write the close summary and nothing else.
+	PromoteOnSessionClose *bool `json:"promote_on_session_close,omitempty" env:"ODOOCLAW_SKILLS_SELF_IMPROVEMENT_PROMOTE_ON_SESSION_CLOSE"`
+}
+
+// PromoteOnSessionCloseEnabled reports the session-close promotion switch.
+// Unset means enabled: a finished session that documented a procedure is the
+// cheapest source of a new skill the agent has.
+func (c SkillsSelfImprovementConfig) PromoteOnSessionCloseEnabled() bool {
+	return c.PromoteOnSessionClose == nil || *c.PromoteOnSessionClose
+}
+
+// IsEnabled reports the effective self-improvement switch.
+func (c SkillsSelfImprovementConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// SteeringEnabled reports the effective steering switch. Unset means enabled:
+// the measured failure mode was a model that never saw skill_write, so the
+// reinforcement is the product default.
+func (c SkillsSelfImprovementConfig) SteeringEnabled() bool {
+	return c.Steering == nil || *c.Steering
+}
+
+// EffectiveMode returns "auto" or "propose"; anything else falls back to
+// "auto" so a typo never blocks learning silently.
+func (c SkillsSelfImprovementConfig) EffectiveMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.Mode), "propose") {
+		return "propose"
+	}
+	return "auto"
 }
 
 type SearchCacheConfig struct {
@@ -819,6 +961,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err := env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	cfg.ensureDefaultMCPServers()
 
 	// Migrate legacy channel config fields to new unified structures
 	cfg.migrateChannelConfigs()

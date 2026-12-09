@@ -15,18 +15,23 @@ import (
 
 	"github.com/nicolasramos/odooclaw/pkg/browsercopilot"
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	corememory "github.com/nicolasramos/odooclaw/pkg/memory"
 	"github.com/nicolasramos/odooclaw/pkg/providers"
 	"github.com/nicolasramos/odooclaw/pkg/skills"
 )
 
 type ContextBuilder struct {
-	workspace    string
-	skillsLoader *skills.SkillsLoader
-	memory       *MemoryStore
-	knowledge    *KnowledgeStore
-	browser      browserContextResolver
-	contextWindowTokens int // max estimated tokens to keep from history (0 = unlimited)
-	toolResultMaxChars  int // max chars per tool result content (0 = unlimited)
+	workspace           string
+	skillsLoader        *skills.SkillsLoader
+	skillStore          *corememory.SkillStore
+	skillsSteering      *bool // nil means on: keep the skill_* tools and the learning hint in front of the model
+	narrativeSteering   *bool // nil means on: keep the one-narrative-per-session steering once the ledger has activity
+	memory              *MemoryStore
+	knowledge           *KnowledgeStore
+	browser             browserContextResolver
+	contextWindowTokens int    // max estimated tokens to keep from history (0 = unlimited)
+	toolResultMaxChars  int    // max chars per tool result content (0 = unlimited)
+	maxHistoryMessages  int    // max messages kept from history, system prompt excluded (0 = default, <0 = unlimited)
 	model               string // agent model name, used to gate a minimal system prompt for local small models
 	toolMode            string // "native" | "text" | "" — pins the decision above the name heuristic
 
@@ -79,13 +84,43 @@ func NewContextBuilder(workspace string, contextWindowTokens, toolResultMaxChars
 		browser:             browsercopilot.NewClientFromEnv(),
 		contextWindowTokens: contextWindowTokens,
 		toolResultMaxChars:  toolResultMaxChars,
+		maxHistoryMessages:  defaultMaxHistoryMessages,
 	}
+}
+
+// SetMaxHistoryMessages caps how many history messages reach the model per
+// request. Zero keeps defaultMaxHistoryMessages; a negative value disables the
+// cap.
+func (cb *ContextBuilder) SetMaxHistoryMessages(max int) {
+	cb.maxHistoryMessages = max
 }
 
 // Knowledge exposes the persistent knowledge store attached to this
 // context builder (NRA-3845).
 func (cb *ContextBuilder) Knowledge() *KnowledgeStore {
 	return cb.knowledge
+}
+
+// SetSkillStore attaches the learned-skill store. The system prompt then
+// carries a one-line index of the active learned skills, and the store is
+// shared with the skill_* tools.
+func (cb *ContextBuilder) SetSkillStore(store *corememory.SkillStore) {
+	cb.skillStore = store
+	cb.InvalidateCache()
+}
+
+// SetSkillSteering sets the tools.skills.steering switch. False turns off the
+// per-turn learning hint and the skill_* reinforcement in tool selection;
+// leaving it unset keeps the product default (on).
+func (cb *ContextBuilder) SetSkillSteering(enabled bool) {
+	cb.skillsSteering = &enabled
+	cb.InvalidateCache()
+}
+
+// SkillStore returns the attached learned-skill store, or nil when the
+// self-improvement feature is disabled.
+func (cb *ContextBuilder) SkillStore() *corememory.SkillStore {
+	return cb.skillStore
 }
 
 // SetModel records the agent model name. Small local fine-tuned models
@@ -230,6 +265,11 @@ The following skills extend your capabilities. To use a skill, read its SKILL.md
 %s`, skillsSummary))
 	}
 
+	// Learned skills - index only; the body is loaded with skill_view.
+	if learnedSkills := cb.buildLearnedSkillsSection(); learnedSkills != "" {
+		parts = append(parts, learnedSkills)
+	}
+
 	// Memory context
 	memoryContext := cb.memory.GetMemoryContext()
 	if memoryContext != "" {
@@ -244,6 +284,53 @@ The following skills extend your capabilities. To use a skill, read its SKILL.md
 
 	// Join with "---" separator
 	return strings.Join(parts, "\n\n---\n\n")
+}
+
+// buildLearnedSkillsSection renders the index of active learned skills as
+// "- slug: description" lines. Skills whose slug is already a file-backed
+// skill (workspace, global or builtin) are skipped to avoid listing the same
+// skill twice under different sources. Proposed skills stay invisible: that
+// is what propose mode is for.
+func (cb *ContextBuilder) buildLearnedSkillsSection() string {
+	if cb.skillStore == nil {
+		return ""
+	}
+
+	learnedSkills, err := cb.skillStore.List(corememory.SkillStatusActive)
+	if err != nil {
+		logger.WarnCF("agent", "Failed to list learned skills for the prompt",
+			map[string]any{"error": err.Error()})
+		return ""
+	}
+	if len(learnedSkills) == 0 {
+		return ""
+	}
+
+	fileSkills := make(map[string]struct{})
+	if cb.skillsLoader != nil {
+		for _, info := range cb.skillsLoader.ListSkills() {
+			fileSkills[info.Name] = struct{}{}
+		}
+	}
+
+	lines := make([]string, 0, len(learnedSkills))
+	slugs := make([]string, 0, len(learnedSkills))
+	for _, skill := range learnedSkills {
+		if _, duplicated := fileSkills[skill.Slug]; duplicated {
+			continue
+		}
+		slugs = append(slugs, skill.Slug)
+		lines = append(lines, fmt.Sprintf("- %s: %s", skill.Slug, skill.Description))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+
+	return "# Learned skills\n\n" +
+		"Skills the agent wrote during earlier work. Use exactly these slugs: " + strings.Join(slugs, ", ") + ".\n" +
+		"Call skill_view with one of those slugs when a task matches.\n" +
+		"Do not invent slugs: if a skill you need is not in this list, do not look it up — create it with skill_write.\n\n" +
+		strings.Join(lines, "\n")
 }
 
 // BuildSystemPromptWithCache returns the cached system prompt if available
@@ -565,6 +652,7 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 func (cb *ContextBuilder) buildDynamicContext(
 	currentMessage, channel, chatID, senderID string,
 	metadata map[string]string,
+	history []providers.Message,
 ) string {
 	now := time.Now().Format("2006-01-02 15:04 (Monday)")
 	rt := fmt.Sprintf("%s %s, Go %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
@@ -604,6 +692,22 @@ func (cb *ContextBuilder) buildDynamicContext(
 	browserContext := cb.getBrowserContext(channel, chatID, senderID)
 	if browserContext != "" {
 		fmt.Fprintf(&sb, "\n\n## Browser Context Usage\nThe user has explicitly shared their current browser tab with you for this conversation.\nTreat the Browser Context block below as what is currently visible on their screen.\nIf the user asks what you see on screen, answer from that Browser Context.\nWhen visible tables or list rows are present, use all listed rows and footer totals before asking the user for missing items.\nDo not say you cannot see the screen when Browser Context is present.\n\n%s", browserContext)
+	}
+
+	// Learning steering lives in the dynamic part on purpose: it depends on
+	// the current message and must never invalidate the cached static prefix.
+	// It only fires when the store is wired and the switch is on.
+	if cb.skillStore != nil && cb.skillsSteeringEnabled() && DetectSkillLearningIntent(currentMessage) {
+		fmt.Fprintf(&sb, "\n\n%s", skillSteeringInstruction(cb.activeSkillSlugs()))
+	}
+
+	// Narrative steering (NRA-6017): once the session has a confirmed ledger
+	// state, the model must cite the state instead of repeating the plan,
+	// answer proportionally, and tie success claims to the ledger. Dynamic
+	// part on purpose: it depends on the session history and must never
+	// invalidate the cached static prefix.
+	if cb.narrativeSteeringEnabled() && sessionHasLedgerActivity(history) {
+		fmt.Fprintf(&sb, "\n\n%s", narrativeSteeringInstruction())
 	}
 
 	return sb.String()
@@ -755,7 +859,7 @@ func (cb *ContextBuilder) BuildMessages(
 	staticPrompt := cb.BuildSystemPromptWithCache()
 
 	// Build short dynamic context (time, runtime, session) — changes per request
-	dynamicCtx := cb.buildDynamicContext(currentMessage, channel, chatID, senderID, metadata)
+	dynamicCtx := cb.buildDynamicContext(currentMessage, channel, chatID, senderID, metadata, history)
 
 	// Compose a single system message: static (cached) + dynamic + optional summary.
 	// Keeping all system content in one message ensures every provider adapter can
@@ -811,6 +915,11 @@ func (cb *ContextBuilder) BuildMessages(
 		})
 
 	history = sanitizeHistoryForProvider(history)
+	// Cap the number of messages first: a long chatter thread is what blows the
+	// context window, and dropping whole old turns is cheaper and safer than
+	// shrinking every result. Masking and the token window then work on what
+	// survives.
+	history = trimHistory(history, cb.maxHistoryMessages)
 	// Apply tool result masking first: tool outputs are the #1 cause of context
 	// overflow (60-80% of tokens). Mask before sliding window so token estimates
 	// reflect the actual payload size.
@@ -870,6 +979,86 @@ func maskToolResults(history []providers.Message, maxChars int) []providers.Mess
 		}
 	}
 	return result
+}
+
+// defaultMaxHistoryMessages is the history cap used when the configuration
+// leaves tools.history.max_messages unset.
+const defaultMaxHistoryMessages = 40
+
+// trimmedToolResult replaces the content of an old tool result once the
+// history was cut. The model still sees that the tool ran and produced
+// something, so the turn keeps its shape without paying for the payload.
+const trimmedToolResult = "tool result trimmed"
+
+// recentToolResultsKept is how many of the most recent tool results survive a
+// trim intact: the ones the current turn is still reasoning about.
+const recentToolResultsKept = 2
+
+// trimHistory keeps at most max history messages, oldest turns dropped first.
+// A leading system message is always kept (BuildMessages sends its own, but a
+// caller may hand a system prompt in through history). The cut never lands
+// inside a tool_call/tool_result pair: a tool result whose assistant turn was
+// dropped is dropped too, so the provider never sees an orphan.
+//
+// Once the history was cut, tool results older than the last
+// recentToolResultsKept are replaced by trimmedToolResult.
+func trimHistory(history []providers.Message, max int) []providers.Message {
+	if max < 0 || len(history) == 0 {
+		return history
+	}
+	if max == 0 {
+		max = defaultMaxHistoryMessages
+	}
+	lead := 0
+	for lead < len(history) && history[lead].Role == "system" {
+		lead++
+	}
+	if len(history)-lead <= max {
+		return history
+	}
+	cut := len(history) - max
+	// Advance past tool results whose assistant tool-call turn was dropped:
+	// half a pair breaks the providers that validate it.
+	for cut < len(history) && history[cut].ToolCallID != "" {
+		cut++
+	}
+	if cut >= len(history) {
+		// Nothing safe is left; keep the last user turn so the model still
+		// has the request it must answer.
+		for i := len(history) - 1; i >= lead; i-- {
+			if history[i].Role == "user" {
+				kept := make([]providers.Message, 0, lead+1)
+				kept = append(kept, history[:lead]...)
+				kept = append(kept, history[i])
+				return kept
+			}
+		}
+		return history[:lead]
+	}
+	trimmed := make([]providers.Message, 0, lead+len(history)-cut)
+	trimmed = append(trimmed, history[:lead]...)
+	trimmed = append(trimmed, history[cut:]...)
+	trimOldToolResults(trimmed, lead, recentToolResultsKept)
+	return trimmed
+}
+
+// trimOldToolResults replaces the content of every tool result except the last
+// keep with trimmedToolResult. It only touches the slice it is given, which
+// trimHistory built, so the caller's history is never mutated.
+func trimOldToolResults(messages []providers.Message, from, keep int) {
+	seen := 0
+	for i := len(messages) - 1; i >= from; i-- {
+		if messages[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen <= keep {
+			continue
+		}
+		if messages[i].Content != trimmedToolResult {
+			messages[i].Content = trimmedToolResult
+		}
+	}
 }
 
 // charsPerToken is a rough heuristic (1 token ~= 4 chars for Latin scripts).

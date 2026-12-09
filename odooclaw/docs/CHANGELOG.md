@@ -9,6 +9,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Session close and skill promotion: `session_close` records what was agreed, the ids touched and the procedure followed, and proposes a learned skill in `proposed` status when that procedure is repeatable. An existing slug is patched instead of duplicated. Governed by `tools.skills.self_improvement.promote_on_session_close` (default true).
+- `skill_archive`: retires a learned skill without deleting anything — the row, every version and the `skills/learned` mirror stay, and the reason is stored with the skill.
+
+## [1.2.4] - 2026-12-04
+
+### Fixed
+
+- Skills steering: `skill_list` every turn, `skill_view` when there are active skills, `skill_write` pinned on a learning request, exact slugs in the prompt index and available slugs on a failed `skill_view`. New `tools.skills.steering` (default true).
+
+## [1.2.3] - 2026-12-04
+
+### Added
+
+- Self-improvement system in the core: `skill_write`, `skill_patch`, `skill_view`, `skill_list` and `skill_rollback` over `skills.sqlite`, with version history, rollback, a readable mirror in `workspace/skills/learned/` and a one-line index in the prompt. Modes `auto` and `propose`.
+
+### Fixed
+
+- Generated modules depend on the module that owns the model, so an automation on `sale.order` no longer poisons the registry.
+- `dev_import` emits no `csv`/`os` imports and no `open()`, names the module per content, verifies `rows_found` and treats zero rows as an error.
+- `dev_acl` resolves the group against `ir.model.data`; `dev_automation` defaults the trigger coherently.
+- Tool selection cleans chatter noise, scores full tool names above fragments, adds Spanish intent boosts and leaves nine candidate slots.
+- History is capped at 40 messages without splitting tool call/result pairs.
+- The ledger verifies the artifact before answering applied and resyncs changed module files.
+
+## [1.2.2] - 2026-11-30
+
+### Added
+
+- `dev_report`: builds a QWeb PDF report, its action and an optional menu from parameters (model, title, columns, domain, orientation).
+- `dev_automation`: builds a module that reacts on create or write with a domain condition and an action (set a field, post a message, create an activity).
+- `dev_acl`: grants or restricts model access per group and adds record rules by domain.
+- `dev_import`: imports a CSV with a column-to-field mapping as an install hook, in create, update or upsert mode.
+
+### Fixed
+
+- Generated modules are proposed with the payload key the ledger reads, so every module builder can be applied.
+- `dev_acl` resolves the group against `ir.model.data` before proposing, and names the groups that do exist when the xmlid does not.
+- `dev_import` verifies the rows after the apply, and accepts escaped line breaks in a CSV that arrives from chat.
+- The Odoo module exposes `/odooclaw_evolution/api/records` (search and count by domain), which is what lets `dev_acl` and `dev_import` check against Odoo instead of trusting the report.
+
+## [1.2.1] - 2026-11-30
+
+### Added
+
+- `dev_view`: generic inherited view builder (model, view type, columns, domain, order, group_by, menu). The model never writes XML.
+- Per-turn tool selection: short list (12 by default) with a fixed core, scored by the message, plus `find_tools` over the full catalog. `tools.selection.mode` (`dynamic` default, `all` as escape) and per-turn telemetry.
+
+### Fixed
+
+- `dev_view` refuses columns the model does not have, with closest-name suggestions, before proposing anything.
+- View applies are atomic: the arch is validated against the model (including x2many subviews) and created views are removed if the apply fails.
+- Final answers that claim a change was applied are corrected when the run applied nothing, quoting the last tool error.
+- Inherited `position` markers are validated against the view's model, not the comodel.
+
+## [1.2.0] - 2026-11-30
+
+### Added
+- Business verbs in the Odoo MCP: `odoo_update_by`, `odoo_create_sale_order`, `odoo_create_record`, `odoo_run_action`, `odoo_set_line_quantity`.
+- Deterministic dev tools: `dev_add_field_to_view` and `dev_set_view_field_visibility` build the inherited view themselves.
+- Proactive quiet hours configurable with `ODOOCLAW_PROACTIVE_QUIET_FROM` and `ODOOCLAW_PROACTIVE_QUIET_TO`.
+
+### Changed
+- `tools.mcp` is enabled by default; `odoo_manager` is wired from `ODOO_URL` and `ODOO_DB` when no server is declared.
+- Every pipeline prompt carries the business tools rule.
+
+### Fixed
+- A prose answer, or an unknown action name, becomes the draft body instead of a failed run.
+- A run that hits the job deadline reports its failure instead of staying queued.
+- The reply token survives several answers to one conversation.
+- The proactive opt-in is persisted and reloaded, so a restart does not ask again.
+
+
 ---
 
 ## [1.1.0] - 2026-09-23

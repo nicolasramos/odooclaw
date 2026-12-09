@@ -1,7 +1,7 @@
 <div align="center">
   <img src="odooclaw/assets/logo_openclaw.png" alt="OdooClaw" width="600">
 
-  <h1>OdooClaw 1.1 — RLM-Kernel MCP Server</h1>
+  <h1>OdooClaw 1.2: business verbs, deterministic dev tools, resilient pipeline</h1>
 
   <h3>100% Local AI for Odoo · Own Trained Models · No Subscriptions · Data Sovereignty</h3>
 
@@ -22,7 +22,7 @@
 
 ## 🚀 Next Generation: your own AI, on your own hardware
 
-**OdooClaw 1.1 ships with its own trained models — and remains fully model-agnostic.**
+**OdooClaw 1.2 ships with its own trained models — and remains fully model-agnostic.**
 
 You can run OdooClaw with:
 - **Our models** (OdooClaw Light 1.2B + Vision, published on HuggingFace) — 100% local, open source (MIT), free forever
@@ -46,10 +46,10 @@ You can run OdooClaw with:
 
 ```bash
 # Linux (llama.cpp + n-gram speculative decoding, +49% tok/s)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.1.0/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
 
 # Apple Silicon (oMLX/MLX, never llama.cpp on Mac)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.1.0/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
 ```
 
 The installer builds the runtime, downloads the models from HuggingFace and writes the
@@ -80,7 +80,7 @@ Our models are the **recommended defaults** (trained on Odoo business conversati
 
 ### 🧪 Tested before release
 
-- **46/46 Go packages green** · **23/23 Odoo module tests** (Odoo 18) · **E2E 8/8** against a real stack
+- **49/49 Go packages green** · **93/93 Odoo module tests** (Odoo 18) · **E2E 8/8** against a real stack
 - CI gate on every branch/PR (GitHub Actions)
 - History clean: no secrets, no build artifacts, no junk
 
@@ -813,7 +813,7 @@ Deeper configuration (alternative providers like Anthropic, Ollama, etc., troubl
 - [General Troubleshooting](odooclaw/docs/troubleshooting.md)
 - [Antigravity Auth and Usage](odooclaw/docs/ANTIGRAVITY_USAGE.md)
 
-Furthermore, OdooClaw retains the ability to integrate with **Telegram, Discord, WhatsApp, and WeCom**. Check the documentation in `docs/channels/` to enable them alongside Odoo.
+Furthermore, OdooClaw can integrate with **Telegram, Discord, Slack, WhatsApp and WeCom** alongside Odoo. See [Channels](odooclaw/docs/CHANNELS.md) for the credentials, the `allow_from` allowlist and the group-chat trigger rules.
 
 ---
 
@@ -835,6 +835,9 @@ For an in-depth look at the architecture, please refer to the [Design Documentat
 Guides for running and extending OdooClaw locally:
 
 - **[Local Setup](odooclaw/docs/LOCAL_SETUP.md)** — one-shot installer: llama.cpp (Linux) / oMLX (Apple), model download from HuggingFace, gateway config, n-gram speculative flags.
+- **[Channels](odooclaw/docs/CHANNELS.md)** — Telegram, Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ, OneBot and the Odoo channel: credentials, `allow_from`, group triggers.
+- **[Command Reference](odooclaw/docs/COMMANDS.md)** — every subcommand and flag: gateway, agent, cron, knowledge, skills, session, auth, onboard, migrate.
+- **[Operations](odooclaw/docs/OPERATIONS.md)** — start, stop, systemd, Docker, health endpoints, safe update and backup.
 - **[Memory System](odooclaw/docs/MEMORY.md)** — layered memory: HOT/COLD (SQLite), structured session memory (NRA-511), long-term profile, memory tools.
 - **[Knowledge Base & Tool Retrieval](odooclaw/docs/KNOWLEDGE_RETRIEVAL.md)** — KB + retrieval engine (NRA-515): top-3-5 compact tool schemas, synonym rewriter, Odoo domain knowledge.
 - **[Models](odooclaw/docs/MODELS.md)** — canonical models, how to change/swap models, HF publishing convention (GGUF + MLX + Ollama), acceleration.
