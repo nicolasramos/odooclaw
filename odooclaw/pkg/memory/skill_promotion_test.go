@@ -108,13 +108,15 @@ func TestPromoteSessionCloseWithoutProcedureWritesNothing(t *testing.T) {
 	}
 }
 
-// Acceptance criterion 3: an existing slug is patched, never duplicated.
+// Acceptance criterion 3: an existing slug is patched, never duplicated. The
+// slug is patchable only when it is out of the prompt index (proposed or
+// archived), so this seeds a proposed skill.
 func TestPromoteSessionClosePatchesExistingSlug(t *testing.T) {
 	store, _ := newTestSkillStore(t)
 	promoter := NewSkillPromoter(store)
 
 	const slug = "reconcile-bank-statement-lines"
-	if _, err := store.Create(slug, "Reconcile bank statement lines", "Reconcile bank statement lines", "Old body", SkillStatusActive); err != nil {
+	if _, err := store.Create(slug, "Reconcile bank statement lines", "Reconcile bank statement lines", "Old body", SkillStatusProposed); err != nil {
 		t.Fatalf("seed existing skill: %v", err)
 	}
 
@@ -153,8 +155,8 @@ func TestPromoteSessionClosePatchesExistingSlug(t *testing.T) {
 	}
 	// A promotion never demotes a live skill out of the prompt index: the
 	// status of the existing skill is preserved.
-	if skill.Status != SkillStatusActive {
-		t.Fatalf("status = %q, want the existing %q to be preserved", skill.Status, SkillStatusActive)
+	if skill.Status != SkillStatusProposed {
+		t.Fatalf("status = %q, want the existing %q to be preserved", skill.Status, SkillStatusProposed)
 	}
 
 	versions, err := store.ListVersions(slug)
@@ -166,13 +168,64 @@ func TestPromoteSessionClosePatchesExistingSlug(t *testing.T) {
 	}
 }
 
-func TestPromoteSessionCloseKeepsProposedSkillProposed(t *testing.T) {
+// NRA-6015 fix 2: a close must never rewrite a skill that is already live. An
+// active skill is part of the prompt index, so letting a session close patch it
+// would push unreviewed text straight into every later run. The slug is left
+// untouched and the close reports a skip instead.
+func TestPromoteSessionCloseSkipsActiveSkill(t *testing.T) {
 	store, _ := newTestSkillStore(t)
 	promoter := NewSkillPromoter(store)
 
 	const slug = "reconcile-bank-statement-lines"
-	if _, err := store.Create(slug, "Reconcile bank statement lines", "Reconcile bank statement lines", "Old body", SkillStatusProposed); err != nil {
-		t.Fatalf("seed proposed skill: %v", err)
+	if _, err := store.Create(slug, "Reconcile bank statement lines", "Reconcile bank statement lines", "Old body", SkillStatusActive); err != nil {
+		t.Fatalf("seed active skill: %v", err)
+	}
+
+	result, err := promoter.PromoteSessionClose(SessionClose{
+		Subject: "Reconcile bank statement lines",
+		Procedure: []string{
+			"Open the statement",
+			"Match lines by reference",
+			"Validate the statement",
+		},
+	})
+	if err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if result.Action != PromotionActionSkipped {
+		t.Fatalf("action = %q, want %q", result.Action, PromotionActionSkipped)
+	}
+	if result.Slug != slug {
+		t.Fatalf("slug = %q, want the untouched %q", result.Slug, slug)
+	}
+
+	// The live skill must be byte-identical to what it was before the close.
+	skill, err := store.Get(slug)
+	if err != nil {
+		t.Fatalf("get skill: %v", err)
+	}
+	if skill.Body != "Old body" {
+		t.Fatalf("a close rewrote the body of a live skill:\n%s", skill.Body)
+	}
+	if skill.Version != 1 {
+		t.Fatalf("version = %d, want 1: a live skill must not gain a version", skill.Version)
+	}
+	if skill.Status != SkillStatusActive {
+		t.Fatalf("status = %q, want %q", skill.Status, SkillStatusActive)
+	}
+}
+
+// An archived slug is out of the index, so a close may still patch it.
+func TestPromoteSessionClosePatchesArchivedSlug(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+	promoter := NewSkillPromoter(store)
+
+	const slug = "reconcile-bank-statement-lines"
+	if _, err := store.Create(slug, "Reconcile bank statement lines", "Reconcile bank statement lines", "Old body", SkillStatusActive); err != nil {
+		t.Fatalf("seed skill: %v", err)
+	}
+	if _, err := store.Archive(slug, "Superseded"); err != nil {
+		t.Fatalf("archive: %v", err)
 	}
 
 	result, err := promoter.PromoteSessionClose(SessionClose{
@@ -182,8 +235,8 @@ func TestPromoteSessionCloseKeepsProposedSkillProposed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("promote: %v", err)
 	}
-	if result.Action != PromotionActionPatch || result.Status != SkillStatusProposed {
-		t.Fatalf("unexpected result: %+v", result)
+	if result.Action != PromotionActionPatch {
+		t.Fatalf("action = %q, want %q", result.Action, PromotionActionPatch)
 	}
 }
 

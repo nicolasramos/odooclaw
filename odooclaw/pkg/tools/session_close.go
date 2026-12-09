@@ -144,6 +144,8 @@ func (t *SessionCloseTool) promote(c corememory.SessionClose) (string, string) {
 	case corememory.PromotionActionPatch:
 		return fmt.Sprintf("Proposed skill %q with skill_patch (status %s, version %d): the slug already existed, so nothing was duplicated. %s",
 			result.Slug, result.Status, result.Version, result.Reason), ""
+	case corememory.PromotionActionSkipped:
+		return fmt.Sprintf("No skill written: %s Review or archive it with the skill tools if the new procedure should replace it.", result.Reason), ""
 	default:
 		return fmt.Sprintf("No skill proposed: %s", result.Reason), ""
 	}

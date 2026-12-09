@@ -17,6 +17,9 @@ const (
 	PromotionActionPatch = "skill_patch"
 	// PromotionActionNone means the close did not justify a skill.
 	PromotionActionNone = "none"
+	// PromotionActionSkipped means the slug exists and is live: patching it
+	// would push unreviewed text into the prompt index, so nothing was written.
+	PromotionActionSkipped = "skipped"
 
 	// defaultPromotionSlug keeps a session without a usable subject
 	// addressable instead of dropping the procedure.
@@ -54,13 +57,16 @@ func NewSkillPromoter(store PromotionStore) *SkillPromoter {
 
 // PromoteSessionClose proposes a skill for a closed session.
 //
-// Three rules carry the acceptance criteria:
+// Four rules carry the acceptance criteria:
 //   - no repeatable procedure, no skill: the store is not touched at all;
 //   - a new slug is created with status proposed, so skill_list (active only)
 //     does not show it;
-//   - an existing slug is patched, never duplicated. A patch keeps the status
-//     the skill already has: closing a chat must not demote a live skill out of
-//     the index, and it must not silently stage a change nobody asked for.
+//   - an existing slug that is out of the index (proposed or archived) is
+//     patched, never duplicated; a patch keeps the status the skill already
+//     has;
+//   - an existing slug that is live (active) is left untouched: patching it
+//     would push text nobody reviewed into the prompt index, so the close
+//     reports a skip instead of writing.
 func (p *SkillPromoter) PromoteSessionClose(c SessionClose) (PromotionResult, error) {
 	if p == nil || p.store == nil {
 		return PromotionResult{Action: PromotionActionNone, Reason: "no learned-skill store is wired"}, nil
@@ -110,14 +116,25 @@ func (p *SkillPromoter) PromoteSessionClose(c SessionClose) (PromotionResult, er
 }
 
 func (p *SkillPromoter) patchExisting(slug, description, body string, existing *Skill) (PromotionResult, error) {
+	if existing.Status == SkillStatusActive {
+		// An active skill is part of the prompt index. Letting a session close
+		// rewrite its body would push unreviewed text into every later run, so
+		// the live skill is left exactly as it is and the close says so.
+		return PromotionResult{
+			Action:  PromotionActionSkipped,
+			Slug:    slug,
+			Status:  existing.Status,
+			Version: existing.Version,
+			Reason: fmt.Sprintf("slug %q already exists as an active skill, so it was left untouched: a close must not rewrite a live skill without review", slug),
+		}, nil
+	}
+
 	updated, err := p.store.Update(slug, SkillPatch{Body: &body, Description: &description})
 	if err != nil {
 		return PromotionResult{}, err
 	}
 	reason := fmt.Sprintf("slug %q already existed, so the existing skill was versioned instead of duplicated", slug)
-	if existing.Status == SkillStatusActive {
-		reason += "; the live skill keeps its status so the prompt index does not lose it"
-	}
+	reason += fmt.Sprintf("; it is %s, so the patch does not reach the prompt index", updated.Status)
 	return PromotionResult{
 		Action:  PromotionActionPatch,
 		Slug:    updated.Slug,

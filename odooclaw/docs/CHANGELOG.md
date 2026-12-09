@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Session close and skill promotion: `session_close` records what was agreed, the ids touched and the procedure followed, and proposes a learned skill in `proposed` status when that procedure is repeatable. An existing slug is patched instead of duplicated. Governed by `tools.skills.self_improvement.promote_on_session_close` (default true).
 - `skill_archive`: retires a learned skill without deleting anything — the row, every version and the `skills/learned` mirror stay, and the reason is stored with the skill.
+- `skill_restore`: brings an archived skill back to `active` and clears its archive stamp. It is the only way back from `skill_archive`; `skill_rollback` restores bodies, not the archive status.
+
+### Fixed
+
+- Session-close promotion no longer rewrites a live skill: when the dedupe slug already exists as `active`, the close skips it instead of patching its body into the prompt index without review. Only `proposed` and `archived` slugs are patched.
+- `skill_archive` no longer promises that `skill_rollback` can restore a retired skill: the message points at `skill_restore`.
 
 ## [1.2.4] - 2026-12-04
 
