@@ -20,6 +20,10 @@ type SessionReader interface {
 	Registry() *session.Registry
 	// Workspace returns the agent workspace the registry is keyed on.
 	Workspace() string
+	// DefaultAgentID returns the id of the default agent, so the app channel
+	// can derive a per-session key (agent:<agent>:app:<id>) for records that
+	// do not have one yet (§4.3). Empty when no agent is wired.
+	DefaultAgentID() string
 	// History returns the stored conversation for a session key: only the
 	// user and assistant messages with non-empty content, in order. Tool
 	// messages (role "tool", tool_calls) are never exposed.
@@ -58,6 +62,14 @@ func (r *DefaultSessionReader) Workspace() string {
 		return ""
 	}
 	return agent.Workspace
+}
+
+func (r *DefaultSessionReader) DefaultAgentID() string {
+	agent := r.defaultAgent()
+	if agent == nil {
+		return ""
+	}
+	return agent.ID
 }
 
 func (r *DefaultSessionReader) History(sessionKey string, limit int) []HistoryMessage {

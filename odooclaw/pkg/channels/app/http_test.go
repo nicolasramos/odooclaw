@@ -32,6 +32,7 @@ type testReader struct {
 
 func (r *testReader) Registry() *session.Registry { return r.reg }
 func (r *testReader) Workspace() string           { return r.workspace }
+func (r *testReader) DefaultAgentID() string      { return "main" }
 func (r *testReader) History(key string, limit int) []agent.HistoryMessage {
 	msgs := r.sessions.GetHistory(key)
 	out := make([]agent.HistoryMessage, 0, len(msgs))
@@ -399,6 +400,56 @@ func TestRoutes_MethodNotAllowed(t *testing.T) {
 	}
 }
 
+// TestRoutes_AllowIsPerRoute pins WARNING 5: the 405 Allow header lists the
+// methods the specific subroute accepts, not a blanket "GET, POST".
+func TestRoutes_AllowIsPerRoute(t *testing.T) {
+	ch, reg, _, _ := newTestChannel(t)
+	tok := tokenFor(t, "7")
+	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "A")
+
+	cases := []struct {
+		method, sub, want string
+	}{
+		{http.MethodGet, "message", "POST"},
+		{http.MethodPost, "artifacts", "GET"},
+		{http.MethodDelete, "jobs", "GET, POST"},
+		{http.MethodPut, "jobs/xyz", "PATCH"},
+	}
+	for _, tc := range cases {
+		path := "/app/sessions/" + rec.ID
+		if tc.sub != "" {
+			path += "/" + tc.sub
+		}
+		w := do(t, ch, tc.method, path, `{}`, tok)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s: want 405, got %d", tc.method, tc.sub, w.Code)
+		}
+		if got := w.Header().Get("Allow"); got != tc.want {
+			t.Fatalf("%s %s: Allow want %q, got %q", tc.method, tc.sub, tc.want, got)
+		}
+	}
+}
+
+// TestRoutes_UnknownSubrouteIs404 pins the NIT: an unknown subroute under a
+// valid session is 404 invalid_request, not session_not_found (the session
+// was found; the sub-path does not exist).
+func TestRoutes_UnknownSubrouteIs404(t *testing.T) {
+	ch, reg, _, _ := newTestChannel(t)
+	tok := tokenFor(t, "7")
+	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "A")
+
+	w := do(t, ch, http.MethodGet, "/app/sessions/"+rec.ID+"/bogus", "", tok)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown subroute: want 404, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "invalid_request") {
+		t.Fatalf("unknown subroute must be invalid_request, got: %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "session_not_found") {
+		t.Fatalf("unknown subroute must NOT say session_not_found: %s", w.Body.String())
+	}
+}
+
 func TestBodyLimit413(t *testing.T) {
 	ch, _, _, _ := newTestChannel(t)
 	tok := tokenFor(t, "7")
@@ -590,22 +641,36 @@ func TestMessage_DuplicateClientID409(t *testing.T) {
 	tok := tokenFor(t, "7")
 	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "Pedido 7")
 
-	// Occupy the stream so the second request is a dedupe hit, not a
-	// turn-in-flight hit: remove the stream between the two requests and
-	// check the dedupe instead.
-	ch.streams.Store(rec.ID, &turnStream{turnID: "t1"})
-	w := do(t, ch, http.MethodPost, "/app/sessions/"+rec.ID+"/message",
-		`{"message":"hola","client_message_id":"cm-dup"}`, tok)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("first request: want 409 (in flight), got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "turn_in_progress") {
-		t.Fatalf("first must be turn_in_progress, got: %s", w.Body.String())
+	// A turn that publishes successfully stores the client_message_id
+	// (WARNING 1: the dedupe entry is written only after a successful
+	// publish). Consume the inbound so the publish does not block, then let
+	// the handler reach its select.
+	consumed := make(chan bus.InboundMessage, 1)
+	go func() {
+		inbound, ok := ch.bus.ConsumeInbound(context.Background())
+		if ok {
+			consumed <- inbound
+		}
+	}()
+	srv := newSSEServer(t, ch, tok)
+	body, cancel := srv.postMessage(t, rec.ID, `{"message":"hola","client_message_id":"cm-dup"}`)
+	// Wait for `accepted`: the publish has happened and the dedupe is stored.
+	readEvents(t, body, 2*time.Second, 1)
+	<-consumed
+	_ = body.Close()
+	cancel()
+	// Wait for the handler to free the slot (it exits on client disconnect).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, busy := ch.streams.Load(rec.ID); !busy {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Free the stream; the same client_message_id must now be duplicate.
-	ch.streams.Delete(rec.ID)
-	w = do(t, ch, http.MethodPost, "/app/sessions/"+rec.ID+"/message",
+	// The same client_message_id is now a duplicate, even though the slot is
+	// free: the dedupe window remembers it.
+	w := do(t, ch, http.MethodPost, "/app/sessions/"+rec.ID+"/message",
 		`{"message":"hola","client_message_id":"cm-dup"}`, tok)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("duplicate client id: want 409, got %d", w.Code)
@@ -613,6 +678,42 @@ func TestMessage_DuplicateClientID409(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "duplicate_message") {
 		t.Fatalf("body must say duplicate_message: %s", w.Body.String())
 	}
+}
+
+// TestMessage_DedupeNotStoredOnRejectedTurn pins WARNING 1: a turn rejected
+// before it is published (in flight, bad body) must NOT burn the
+// client_message_id, so the client's retry can still land.
+func TestMessage_DedupeNotStoredOnRejectedTurn(t *testing.T) {
+	ch, reg, _, _ := newTestChannel(t)
+	tok := tokenFor(t, "7")
+	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "Pedido 7")
+
+	// Occupy the stream: the request is rejected as turn_in_progress.
+	ch.streams.Store(rec.ID, &turnStream{turnID: "t1"})
+	w := do(t, ch, http.MethodPost, "/app/sessions/"+rec.ID+"/message",
+		`{"message":"hola","client_message_id":"cm-rej"}`, tok)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("in-flight: want 409, got %d", w.Code)
+	}
+	ch.streams.Delete(rec.ID)
+
+	// The client retries the SAME client_message_id. It must NOT be told
+	// "duplicate": the rejected turn never published, so the id is free.
+	consumed := make(chan bus.InboundMessage, 1)
+	go func() {
+		inbound, ok := ch.bus.ConsumeInbound(context.Background())
+		if ok {
+			consumed <- inbound
+		}
+	}()
+	srv := newSSEServer(t, ch, tok)
+	body, cancel := srv.postMessage(t, rec.ID, `{"message":"hola","client_message_id":"cm-rej"}`)
+	defer func() { _ = body.Close(); cancel() }()
+	events := readEvents(t, body, 2*time.Second, 1)
+	if events[0].Event != "accepted" {
+		t.Fatalf("retry must be accepted, got %+v", events[0])
+	}
+	<-consumed
 }
 
 func TestMessage_TimeoutEmitsError(t *testing.T) {
@@ -811,6 +912,83 @@ func TestArtifacts_DegradedModes(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if len(resp.Artifacts) != 1 || resp.Artifacts[0].ID != 12 || resp.Artifacts[0].Name != "Presupuesto S00042" {
 		t.Fatalf("artifact shape wrong: %+v", resp.Artifacts)
+	}
+}
+
+// TestArtifacts_MalformedPayloadIs502 pins WARNING 6: a source response
+// without a usable `artifacts` array (`{}`, `{"artifacts":null}`, a non-array)
+// is a malformed source, answered 502 — never a 200 with an empty list.
+func TestArtifacts_MalformedPayloadIs502(t *testing.T) {
+	tok := tokenFor(t, "7")
+	reg, _ := session.OpenRegistry(filepath.Join(t.TempDir(), "r.sqlite"))
+	t.Cleanup(func() { reg.Close() })
+	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "P")
+
+	for _, tc := range []struct{ name, payload string }{
+		{"empty object", `{}`},
+		{"null artifacts", `{"artifacts":null}`},
+		{"non-array artifacts", `{"artifacts":"none"}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.payload))
+		}))
+		ch := New(config.AppConfig{
+			Enabled: true, TokenSecret: testSecret, PublicURL: "https://gw.example.test",
+			TurnTimeoutSeconds: 120, MaxJobsPerSession: 50,
+		}, bus.NewMessageBus(), &testReader{reg: reg, workspace: "ws-test", sessions: session.NewSessionManager("")}, cron.NewCronService(filepath.Join(t.TempDir(), "j.json"), nil), srv.URL, "odoo-webhook-token")
+		w := do(t, ch, http.MethodGet, "/app/sessions/"+rec.ID+"/artifacts", "", tok)
+		srv.Close()
+		if w.Code != http.StatusBadGateway {
+			t.Fatalf("%s: want 502, got %d: %s", tc.name, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "artifact_source_unavailable") {
+			t.Fatalf("%s: body must say artifact_source_unavailable: %s", tc.name, w.Body.String())
+		}
+	}
+
+	// An empty ARRAY is a valid "no artifacts" and must stay 200.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"artifacts":[]}`))
+	}))
+	defer srv.Close()
+	ch := New(config.AppConfig{
+		Enabled: true, TokenSecret: testSecret, PublicURL: "https://gw.example.test",
+		TurnTimeoutSeconds: 120, MaxJobsPerSession: 50,
+	}, bus.NewMessageBus(), &testReader{reg: reg, workspace: "ws-test", sessions: session.NewSessionManager("")}, cron.NewCronService(filepath.Join(t.TempDir(), "j.json"), nil), srv.URL, "odoo-webhook-token")
+	w := do(t, ch, http.MethodGet, "/app/sessions/"+rec.ID+"/artifacts", "", tok)
+	if w.Code != http.StatusOK {
+		t.Fatalf("empty array: want 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestJobs_ExprRoundTrip pins the NIT: a job created with kind=expr reads
+// back kind=expr, not the engine's internal "cron".
+func TestJobs_ExprRoundTrip(t *testing.T) {
+	ch, reg, _, _ := newTestChannel(t)
+	tok := tokenFor(t, "7")
+	rec, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "A")
+
+	w := do(t, ch, http.MethodPost, "/app/sessions/"+rec.ID+"/jobs",
+		`{"name":"x","message":"y","schedule":{"kind":"expr","expr":"0 9 * * 1-5"}}`, tok)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: want 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		Job jobJSON `json:"job"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	if created.Job.Schedule.Kind != "expr" {
+		t.Fatalf("created job kind: want expr, got %q", created.Job.Schedule.Kind)
+	}
+
+	// Listing must also read back expr.
+	w = do(t, ch, http.MethodGet, "/app/sessions/"+rec.ID+"/jobs", "", tok)
+	var listed struct {
+		Jobs []jobJSON `json:"jobs"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &listed)
+	if len(listed.Jobs) != 1 || listed.Jobs[0].Schedule.Kind != "expr" {
+		t.Fatalf("listed job kind: want expr, got %+v", listed.Jobs)
 	}
 }
 

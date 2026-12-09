@@ -112,7 +112,7 @@ func (c *Channel) handleCreateSession(w http.ResponseWriter, r *http.Request, cl
 			return
 		}
 	}
-	if subject != "" && len(subject) > 200 {
+	if subject != "" && runeLen(subject) > 200 {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "subject must be at most 200 characters")
 		return
 	}
@@ -166,14 +166,37 @@ func (c *Channel) handleSessionSubroutes(w http.ResponseWriter, r *http.Request,
 		c.handlePatchJob(w, r, claims, rec, jobID)
 	case sub == "jobs" || sub == "message" || sub == "artifacts":
 		// The subroute exists, the method does not (§5.1: 405 with Allow).
-		w.Header().Set("Allow", "GET, POST")
+		// The Allow list is per-subroute (WARNING 5): a blanket "GET, POST"
+		// would advertise methods the route does not accept.
+		w.Header().Set("Allow", allowFor(sub, jobID != ""))
 		writeError(w, http.StatusMethodNotAllowed, codeInvalidRequest, "method not allowed")
 	case sub == "":
 		// GET /app/sessions/{id} exists; any other method is 405 (§5.1).
 		w.Header().Set("Allow", "GET")
 		writeError(w, http.StatusMethodNotAllowed, codeInvalidRequest, "method not allowed")
 	default:
-		writeError(w, http.StatusNotFound, codeSessionNotFound, "session not found")
+		// An unknown subroute under a valid session is a 404. The code is
+		// invalid_request, not session_not_found: the session WAS found, the
+		// sub-path does not exist (NIT).
+		writeError(w, http.StatusNotFound, codeInvalidRequest, "not found")
+	}
+}
+
+// allowFor returns the Allow header value for a subroute that exists but was
+// called with a method it does not accept (WARNING 5).
+func allowFor(sub string, hasJobID bool) string {
+	switch sub {
+	case "message":
+		return "POST"
+	case "artifacts":
+		return "GET"
+	case "jobs":
+		if hasJobID {
+			return "PATCH"
+		}
+		return "GET, POST"
+	default:
+		return ""
 	}
 }
 

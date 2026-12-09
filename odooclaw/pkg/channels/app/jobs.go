@@ -29,11 +29,19 @@ type scheduleJSON struct {
 }
 
 func toJobJSON(job *cron.CronJob) jobJSON {
+	// The engine's canonical kind for a cron expression is "cron" (see
+	// pkg/cron/service.go); the API surface is "expr" (§5.8). Map it back on
+	// the way out so a client that posted kind=expr reads back kind=expr
+	// instead of the internal "cron" (round-trip symmetry, NIT).
+	kind := job.Schedule.Kind
+	if kind == "cron" {
+		kind = "expr"
+	}
 	j := jobJSON{
 		ID:         job.ID,
 		Name:       job.Name,
 		Enabled:    job.Enabled,
-		Schedule:   scheduleJSON{Kind: job.Schedule.Kind, AtMS: job.Schedule.AtMS, EveryMS: job.Schedule.EveryMS, Expr: job.Schedule.Expr, TZ: job.Schedule.TZ},
+		Schedule:   scheduleJSON{Kind: kind, AtMS: job.Schedule.AtMS, EveryMS: job.Schedule.EveryMS, Expr: job.Schedule.Expr, TZ: job.Schedule.TZ},
 		LastStatus: job.State.LastStatus,
 	}
 	if job.State.NextRunAtMS != nil {
@@ -95,11 +103,11 @@ func (c *Channel) handleCreateJob(w http.ResponseWriter, r *http.Request, claims
 
 	name := body.Name
 	message := body.Message
-	if len(name) < 1 || len(name) > 80 {
+	if runeLen(name) < 1 || runeLen(name) > 80 {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "name must be 1..80 characters")
 		return
 	}
-	if len(message) < 1 || len(message) > 4000 {
+	if runeLen(message) < 1 || runeLen(message) > 4000 {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "message must be 1..4000 characters")
 		return
 	}

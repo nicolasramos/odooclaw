@@ -74,18 +74,33 @@ func (c *Channel) handleArtifacts(w http.ResponseWriter, r *http.Request, claims
 		return
 	}
 
+	// The `artifacts` key must be present and an array. `{}` or
+	// `{"artifacts":null}` is a malformed source response, not "no artifacts"
+	// (WARNING 6, §5.6/CA12): answering 200 with an empty list would hide a
+	// broken Odoo module behind a healthy-looking response.
+	var raw struct {
+		Artifacts json.RawMessage `json:"artifacts"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		writeError(w, http.StatusBadGateway, codeArtSourceUnavail, "artifact_source_unavailable")
+		return
+	}
+	if len(raw.Artifacts) == 0 || string(raw.Artifacts) == "null" {
+		writeError(w, http.StatusBadGateway, codeArtSourceUnavail, "artifact_source_unavailable")
+		return
+	}
 	var payload struct {
 		Artifacts []map[string]any `json:"artifacts"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(raw.Artifacts, &payload.Artifacts); err != nil {
 		writeError(w, http.StatusBadGateway, codeArtSourceUnavail, "artifact_source_unavailable")
 		return
 	}
 
 	out := make([]artifactJSON, 0, len(payload.Artifacts))
-	for _, raw := range payload.Artifacts {
-		id, okID := raw["id"].(float64)
-		name, okName := raw["name"].(string)
+	for _, item := range payload.Artifacts {
+		id, okID := item["id"].(float64)
+		name, okName := item["name"].(string)
 		if !okID || !okName {
 			// Invalid shape: never pretend an empty list.
 			writeError(w, http.StatusBadGateway, codeArtSourceUnavail, "artifact_source_unavailable")
@@ -94,10 +109,10 @@ func (c *Channel) handleArtifacts(w http.ResponseWriter, r *http.Request, claims
 		aj := artifactJSON{
 			ID:           int(id),
 			Name:         name,
-			ArtifactType: stringOf(raw["artifact_type"]),
-			Content:      stringOf(raw["content"]),
-			Tags:         stringOf(raw["tags"]),
-			Created:      stringOf(raw["created"]),
+			ArtifactType: stringOf(item["artifact_type"]),
+			Content:      stringOf(item["content"]),
+			Tags:         stringOf(item["tags"]),
+			Created:      stringOf(item["created"]),
 		}
 		out = append(out, aj)
 	}

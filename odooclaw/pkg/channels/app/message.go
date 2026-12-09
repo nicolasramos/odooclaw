@@ -20,8 +20,18 @@ type turnStream struct {
 	w        http.ResponseWriter
 	flusher  http.Flusher
 	closed   bool
-	sawDelta bool
+	hasDelta bool
 	turnID   string
+	// done is closed when the terminal event (done or error) is written. The
+	// handler selects on it so the stream goroutine exits as soon as the turn
+	// boundary closes it, instead of living until timeout or client-close
+	// (WARNING 3).
+	done chan struct{}
+}
+
+// newTurnStream builds a stream with a live done channel.
+func newTurnStream(w http.ResponseWriter, flusher http.Flusher, turnID string) *turnStream {
+	return &turnStream{w: w, flusher: flusher, turnID: turnID, done: make(chan struct{})}
 }
 
 // emit writes one SSE event and flushes immediately.
@@ -50,9 +60,23 @@ func (s *turnStream) emitLocked(event string, data any) {
 // emitDelta emits one delta event with the turn text.
 func (s *turnStream) emitDelta(text string) {
 	s.mu.Lock()
-	s.sawDelta = true
+	s.hasDelta = true
 	s.mu.Unlock()
 	s.emit("delta", map[string]any{"text": text})
+}
+
+// closeDone signals the handler that the stream is terminal. Safe to call
+// more than once.
+func (s *turnStream) closeDone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done != nil {
+		select {
+		case <-s.done:
+		default:
+			close(s.done)
+		}
+	}
 }
 
 // finish closes the stream with `done`. The terminal event is written
@@ -67,6 +91,7 @@ func (s *turnStream) finish() {
 	s.emitLocked("done", map[string]any{"turn_id": s.turnID})
 	s.closed = true
 	s.mu.Unlock()
+	s.closeDone()
 }
 
 // finishWithError closes the stream with an `error` event. Same ordering
@@ -80,7 +105,20 @@ func (s *turnStream) finishWithError(code, message string) {
 	s.emitLocked("error", map[string]any{"code": code, "message": message})
 	s.closed = true
 	s.mu.Unlock()
+	s.closeDone()
 }
+
+// sawDelta reports whether the turn emitted at least one delta event.
+func (s *turnStream) sawDelta() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasDelta
+}
+
+// runeLen counts the characters of s, not the bytes (WARNING 7): the limits
+// in the spec are character counts, and a byte count would reject valid
+// multi-byte text such as emoji or CJK.
+func runeLen(s string) int { return len([]rune(s)) }
 
 // handleMessage serves POST /app/sessions/{id}/message (§5.5).
 func (c *Channel) handleMessage(w http.ResponseWriter, r *http.Request, claims *tokenClaims, rec *session.Record) {
@@ -97,56 +135,71 @@ func (c *Channel) handleMessage(w http.ResponseWriter, r *http.Request, claims *
 		return
 	}
 	message := strings.TrimSpace(body.Message)
-	if message == "" || len(message) > 8000 {
+	if message == "" || runeLen(message) > 8000 {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "message must be 1..8000 characters")
 		return
 	}
 	clientID := strings.TrimSpace(body.ClientMessageID)
-	if clientID != "" && len(clientID) > 64 {
+	if clientID != "" && runeLen(clientID) > 64 {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "client_message_id must be at most 64 characters")
 		return
 	}
 
-	// Deduplication by (session_id, client_message_id) for the window.
+	// Deduplication by (session_id, client_message_id) for the window. The
+	// entry is stored only AFTER a successful publish (WARNING 1): a rejected
+	// or failed turn must not burn the client_message_id, or the client's
+	// retry would be told "duplicate" for a message that never landed.
+	dedupeKey := ""
 	if clientID != "" {
-		key := rec.ID + "|" + clientID
-		if v, ok := c.dedupe.Load(key); ok {
+		dedupeKey = rec.ID + "|" + clientID
+		if v, ok := c.dedupe.Load(dedupeKey); ok {
 			if t, ok := v.(time.Time); ok && time.Since(t) < c.dedupeTTL {
 				writeError(w, http.StatusConflict, codeDuplicateMessage, "duplicate_message")
 				return
 			}
 		}
-		c.dedupe.Store(key, time.Now())
-		c.sweepDedupe()
 	}
 
-	// One turn in flight per session.
-	if _, busy := c.streams.Load(rec.ID); busy {
+	// One turn in flight per session. LoadOrStore claims the slot
+	// atomically (WARNING 2): a plain Load-then-Store lets two concurrent
+	// requests both pass the busy check and publish two turns of one session.
+	turnID := uuid.NewString()
+	stream := newTurnStream(w, nil, turnID)
+	if _, loaded := c.streams.LoadOrStore(rec.ID, stream); loaded {
 		writeError(w, http.StatusConflict, codeTurnInProgress, "turn_in_progress")
 		return
 	}
+	// Free the slot when the handler leaves. The handler owns the stream, so
+	// on timeout or client disconnect it must free the slot itself; the turn
+	// boundary (TurnCompleted) also deletes it when the turn ends normally.
+	// A double delete is a no-op, so freeing unconditionally is safe.
+	defer c.streams.Delete(rec.ID)
 
-	turnID := uuid.NewString()
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, codeInternal, "streaming not supported")
 		return
 	}
+	stream.flusher = flusher
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	stream := &turnStream{w: w, flusher: flusher, turnID: turnID}
-	c.streams.Store(rec.ID, stream)
-
 	// `accepted` BEFORE publishing: proof the stream is live (§5.5, CA6).
 	stream.emit("accepted", map[string]any{"session_id": rec.ID, "turn_id": turnID})
 
-	// A session created but never turned: publish without SessionKey and
-	// let routing assign agent:<agent>:app:<id>; Touch persists it (§4.3).
+	// A session created but never turned has no SessionKey. Routing assigns
+	// a per-user bucket (agent:<agent>:<canal>:direct:<peerID>) that every
+	// session of the user would share, mixing transcripts (§4.3, CRITICAL 2).
+	// The channel therefore publishes an explicit per-session key derived
+	// from the record id; the loop honours any key with the agent: prefix and
+	// Touch persists it, so the session is resumable from the next turn.
 	sessionKey := rec.SessionKey
+	if sessionKey == "" {
+		sessionKey = c.sessionKeyFor(rec)
+	}
 
 	// Publish the turn on the bus.
 	pubCtx, pubCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -166,8 +219,13 @@ func (c *Channel) handleMessage(w http.ResponseWriter, r *http.Request, claims *
 	})
 	if err != nil {
 		stream.finishWithError(codeTurnFailed, "could not publish the turn")
-		c.streams.Delete(rec.ID)
 		return
+	}
+
+	// The turn is on the bus: only now is the client_message_id "used".
+	if dedupeKey != "" {
+		c.dedupe.Store(dedupeKey, time.Now())
+		c.sweepDedupe()
 	}
 
 	// Progress heartbeat every 15s; timeout ends the stream with an error
@@ -185,19 +243,40 @@ func (c *Channel) handleMessage(w http.ResponseWriter, r *http.Request, claims *
 	clientGone := r.Context().Done()
 	for {
 		select {
+		case <-stream.done:
+			// The turn boundary closed the stream (done or error): the
+			// terminal event is already on the wire. Exit now instead of
+			// living until timeout or client-close (WARNING 3).
+			return
 		case <-ticker.C:
 			stream.emit("progress", map[string]any{"elapsed_ms": time.Since(start).Milliseconds()})
 		case <-deadline.C:
+			// Timeout ends the stream with an error but does NOT cancel the
+			// turn (§5.5, CA9). The defer frees the slot; the boundary will
+			// find no stream and is a no-op.
 			stream.finishWithError(codeTurnTimeout, "turn timed out")
-			c.streams.Delete(rec.ID)
 			return
 		case <-clientGone:
-			// Client disconnected: stop writing, free the stream, do NOT
-			// cancel the turn (§5.5).
-			c.streams.Delete(rec.ID)
+			// Client disconnected: stop writing, do NOT cancel the turn
+			// (§5.5). The defer frees the slot.
 			return
 		}
 	}
+}
+
+// sessionKeyFor derives the per-session history key for a record that does
+// not have one yet (§4.3): agent:<agent>:app:<id>. The agent: prefix is what
+// the loop honours (loop.go processMessage), and the record id is stable per
+// session, so the key never collides across sessions of the same user.
+func (c *Channel) sessionKeyFor(rec *session.Record) string {
+	agentID := ""
+	if c.reader != nil {
+		agentID = c.reader.DefaultAgentID()
+	}
+	if agentID == "" {
+		agentID = "main"
+	}
+	return "agent:" + agentID + ":app:" + rec.ID
 }
 
 // sweepDedupe drops expired dedup entries (called on each store).

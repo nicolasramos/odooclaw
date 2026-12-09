@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -22,12 +23,19 @@ type errDetail struct {
 	Message string `json:"message"`
 }
 
-// Stable error codes (§5.1).
+// Stable error codes (§5.1). The set is part of the public API contract:
+// clients match on these strings, so a code is never removed just because no
+// current path emits it.
 const (
-	codeUnauthorized     = "unauthorized"
-	codeTokenExpired     = "token_expired"
-	codeInvalidRequest   = "invalid_request"
-	codeSessionNotFound  = "session_not_found"
+	codeUnauthorized    = "unauthorized"
+	codeTokenExpired    = "token_expired"
+	codeInvalidRequest  = "invalid_request"
+	codeSessionNotFound = "session_not_found"
+	// codeNotResumable is reserved. §4.3 once implied a session could be
+	// non-resumable; that contradiction is resolved by the channel always
+	// deriving a per-session key (Channel.sessionKeyFor), so every session is
+	// resumable from its first turn. The code stays in the contract for a
+	// future non-resumable state and is deliberately not emitted today.
 	codeNotResumable     = "session_not_resumable"
 	codeTurnInProgress   = "turn_in_progress"
 	codeDuplicateMessage = "duplicate_message"
@@ -95,10 +103,11 @@ func (c *Channel) route(w http.ResponseWriter, r *http.Request) {
 }
 
 // bodyTooLarge reports whether a decode failed because the 64 KiB body limit
-// was hit (§5.1: 413 invalid_request).
+// was hit (§5.1: 413 invalid_request). errors.As, not a direct assertion:
+// json.Decoder wraps the MaxBytesError, so a bare type assertion misses it.
 func bodyTooLarge(err error) bool {
-	_, ok := err.(*http.MaxBytesError)
-	return ok
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
 }
 
 // authenticate extracts and verifies the Bearer token. On failure it

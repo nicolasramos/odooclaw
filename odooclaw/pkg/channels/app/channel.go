@@ -70,7 +70,8 @@ func (c *Channel) Stop(ctx context.Context) error {
 
 // Send delivers an outbound message to the open stream of that chatID. With
 // no stream open (a scheduled job with no client watching) the message is
-// only logged: the turn still lands in the session transcription.
+// dropped here: the turn still lands in the session transcription, which is
+// owned by the agent loop, not by this channel.
 func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 	if v, ok := c.streams.Load(msg.ChatID); ok {
 		stream := v.(*turnStream)
@@ -83,9 +84,15 @@ func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 func (c *Channel) TurnCompleted(chatID string, err error) {
 	if v, ok := c.streams.Load(chatID); ok {
 		stream := v.(*turnStream)
-		if err != nil {
+		switch {
+		case err != nil:
 			stream.finishWithError("turn_failed", err.Error())
-		} else {
+		case !stream.sawDelta():
+			// §5.5: a turn that ends without emitting a single delta is a
+			// failed turn — the client would otherwise see `done` with no
+			// answer. (WARNING 4.)
+			stream.finishWithError("turn_failed", "turn produced no output")
+		default:
 			stream.finish()
 		}
 		c.streams.Delete(chatID)
