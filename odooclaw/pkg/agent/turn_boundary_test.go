@@ -20,7 +20,7 @@ type turnBoundarySpy struct {
 	calls []string
 }
 
-func (s *turnBoundarySpy) TurnCompleted(chatID string, err error) {
+func (s *turnBoundarySpy) TurnCompleted(chatID, turnID string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, chatID)

@@ -42,6 +42,12 @@ type HealthChecker interface {
 // channel (NRA-6107) uses it to close its SSE stream with `done` (or
 // `error` when the turn failed without emitting anything). Channels that
 // do not implement it are unaffected.
+//
+// turnID identifies WHICH turn ended (NRA-6107 round 3): the app channel
+// publishes it as `app_turn_id` in the inbound metadata and matches it on the
+// boundary, so a stale boundary from a previous turn can never close the
+// stream of a turn that is still running. An empty turnID means "no identity
+// available" and the channel falls back to matching by chatID only.
 type TurnBoundary interface {
-	TurnCompleted(chatID string, err error)
+	TurnCompleted(chatID, turnID string, err error)
 }

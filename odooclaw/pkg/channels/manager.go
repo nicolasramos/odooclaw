@@ -879,11 +879,13 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 }
 
 // TurnCompleted notifies the channel named `channelName` that the turn for
-// `chatID` finished (err == nil on success). Channels implementing the
-// optional TurnBoundary interface receive the call; the rest are skipped,
-// so no existing channel changes behaviour. A nil Manager is a no-op: the
-// agent loop calls this even when no channel manager is wired.
-func (m *Manager) TurnCompleted(channelName, chatID string, err error) {
+// `chatID` finished (err == nil on success). `turnID` identifies which turn
+// ended, so a channel can ignore a boundary that belongs to an older turn
+// (NRA-6107 round 3). Channels implementing the optional TurnBoundary
+// interface receive the call; the rest are skipped, so no existing channel
+// changes behaviour. A nil Manager is a no-op: the agent loop calls this
+// even when no channel manager is wired.
+func (m *Manager) TurnCompleted(channelName, chatID, turnID string, err error) {
 	if m == nil {
 		return
 	}
@@ -894,8 +896,31 @@ func (m *Manager) TurnCompleted(channelName, chatID string, err error) {
 		return
 	}
 	if tb, ok := ch.(TurnBoundary); ok {
-		tb.TurnCompleted(chatID, err)
+		tb.TurnCompleted(chatID, turnID, err)
 	}
+}
+
+// SendOutbound synchronously delivers msg through the named channel's Send,
+// in the caller's goroutine (NRA-6107 round 3, CRITICAL 1). The agent loop
+// uses this for channels that own a per-turn stream (the app channel's SSE):
+// PublishOutbound only ENQUEUES, and the worker that eventually delivers the
+// message runs in a different goroutine, so a turn boundary fired right after
+// the enqueue can close the stream before the delta lands. A synchronous
+// Send puts the delta on the wire before the boundary runs.
+//
+// It returns false when no such channel is registered (the caller then falls
+// back to PublishOutbound). A nil Manager returns false.
+func (m *Manager) SendOutbound(channelName string, msg bus.OutboundMessage) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	ch, ok := m.channels[channelName]
+	m.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return ch.Send(context.Background(), msg) == nil
 }
 
 func (m *Manager) UnregisterChannel(name string) {

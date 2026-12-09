@@ -27,11 +27,74 @@ type turnStream struct {
 	// boundary closes it, instead of living until timeout or client-close
 	// (WARNING 3).
 	done chan struct{}
+	// pending counts the outbound sends of this turn that the channel worker
+	// has picked up but not yet delivered (NRA-6107 round 3, CRITICAL 1).
+	// PublishOutbound only ENQUEUES; the real Send runs later in the manager's
+	// worker goroutine. The boundary waits for pending to reach zero (bounded)
+	// before emitting the terminal event, so the delta always precedes it.
+	pending int
+	// drained is closed when pending reaches zero.
+	drained chan struct{}
 }
 
 // newTurnStream builds a stream with a live done channel.
 func newTurnStream(w http.ResponseWriter, flusher http.Flusher, turnID string) *turnStream {
-	return &turnStream{w: w, flusher: flusher, turnID: turnID, done: make(chan struct{})}
+	return &turnStream{w: w, flusher: flusher, turnID: turnID, done: make(chan struct{}), drained: make(chan struct{})}
+}
+
+// beginSend records that the worker is about to deliver one outbound of this
+// turn. The boundary waits on drain() before closing the stream.
+func (s *turnStream) beginSend() {
+	s.mu.Lock()
+	s.pending++
+	s.mu.Unlock()
+}
+
+// endSend records that one outbound of this turn has been delivered. When the
+// last one lands, drain() unblocks.
+func (s *turnStream) endSend() {
+	s.mu.Lock()
+	s.pending--
+	if s.pending <= 0 {
+		s.pending = 0
+		select {
+		case <-s.drained:
+		default:
+			close(s.drained)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// drain waits up to d for the worker to deliver every outbound already picked
+// up for this turn. It returns true when the stream is fully drained (or was
+// never pending), false on timeout. The wait is bounded so a stuck worker
+// cannot hang the boundary forever; on timeout the terminal event is still
+// emitted (the delta may be lost, but the stream must close).
+func (s *turnStream) drain(d time.Duration) bool {
+	s.mu.Lock()
+	if s.pending <= 0 {
+		s.mu.Unlock()
+		return true
+	}
+	drained := s.drained
+	s.mu.Unlock()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-drained:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// finished reports whether the terminal event has already been written. The
+// boundary uses it so a second boundary for the same turn is a no-op.
+func (s *turnStream) finished() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // emit writes one SSE event and flushes immediately.

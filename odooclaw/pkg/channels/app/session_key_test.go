@@ -1,7 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,15 +60,88 @@ func TestFreshSessionGetsPerSessionKey(t *testing.T) {
 }
 
 // TestFreshSessionsOfSameUserDoNotCollide proves two fresh sessions of the
-// same user get DIFFERENT keys (the bug shared one bucket per user).
+// same user get DIFFERENT keys (the bug shared one bucket per user). It walks
+// the real path: create each session through the API, run its first turn, and
+// capture the SessionKey the channel actually publishes. No direct calls into
+// the implementation's key helper.
 func TestFreshSessionsOfSameUserDoNotCollide(t *testing.T) {
-	ch, reg, _, _ := newTestChannel(t)
+	ch, _, _, _ := newTestChannel(t)
+	tok := tokenFor(t, "7")
+	srv := newSSEServer(t, ch, tok)
 
-	recA, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/7", "A")
-	recB, _ := reg.ResolveOrCreate("7", "ws-test", "app", "sale.order/8", "B")
+	published := make(chan bus.InboundMessage, 2)
+	go func() {
+		for {
+			msg, ok := ch.bus.ConsumeInbound(context.Background())
+			if !ok {
+				return
+			}
+			published <- msg
+		}
+	}()
 
-	keyA := ch.sessionKeyFor(recA)
-	keyB := ch.sessionKeyFor(recB)
+	keyOf := func(document string) string {
+		t.Helper()
+		w := do(t, ch, http.MethodPost, "/app/sessions", `{"document":`+strconv.Quote(document)+`}`, tok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("create session: want 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var created struct {
+			Session sessionJSON `json:"session"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if created.Session.ID == "" {
+			t.Fatal("created session must carry an id")
+		}
+		body, cancel := srv.postMessage(t, created.Session.ID, `{"message":"hola"}`)
+		defer func() { _ = body.Close(); cancel() }()
+
+		// One scanner for this stream's whole life: readEvents spawns a
+		// scanner per call, and two over one body race for the buffered bytes.
+		events := make(chan sseEvent, 8)
+		go func() {
+			defer close(events)
+			scanner := bufio.NewScanner(body)
+			var ev sseEvent
+			haveEvent, haveData := false, false
+			for scanner.Scan() {
+				line := scanner.Text()
+				switch {
+				case strings.HasPrefix(line, "event: "):
+					ev.Event = strings.TrimPrefix(line, "event: ")
+					haveEvent = true
+				case strings.HasPrefix(line, "data: "):
+					ev.Data = strings.TrimPrefix(line, "data: ")
+					haveData = true
+				case line == "" && (haveEvent || haveData):
+					events <- ev
+					ev = sseEvent{}
+					haveEvent, haveData = false, false
+				}
+			}
+		}()
+		// Drain the first event (accepted) so the handler has published.
+		select {
+		case <-events:
+		case <-time.After(2 * time.Second):
+			t.Fatal("no accepted event")
+		}
+
+		select {
+		case msg := <-published:
+			return msg.SessionKey
+		case <-time.After(2 * time.Second):
+			t.Fatal("turn never published")
+			return ""
+		}
+	}
+
+	// Session identity is (user, workspace, document): two sessions of one
+	// user need two documents, or they resolve to the same record.
+	keyA := keyOf("sale.order/7")
+	keyB := keyOf("sale.order/8")
 	if keyA == keyB {
 		t.Fatalf("CRITICAL 2: two fresh sessions of one user share key %q", keyA)
 	}

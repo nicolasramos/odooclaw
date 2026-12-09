@@ -423,11 +423,22 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					}
 
 					if !alreadySent {
-						al.bus.PublishOutbound(ctx, bus.OutboundMessage{
+						outMsg := bus.OutboundMessage{
 							Channel: msg.Channel,
 							ChatID:  msg.ChatID,
 							Content: response,
-						})
+						}
+						// NRA-6107 §4.5 / CRITICAL 1: for channels that own a
+						// per-turn stream (the app channel's SSE), deliver the
+						// response SYNCHRONOUSLY through the channel. PublishOutbound
+						// only enqueues; the worker that eventually sends runs in
+						// another goroutine, so the turn boundary fired right after
+						// the enqueue would close the stream before the delta lands.
+						// A synchronous Send puts the delta on the wire before the
+						// boundary. Other channels keep the async bus path.
+						if !al.channelManager.SendOutbound(msg.Channel, outMsg) {
+							al.bus.PublishOutbound(ctx, outMsg)
+						}
 						logger.InfoCF("agent", "Published outbound response",
 							map[string]any{
 								"channel":     msg.Channel,
@@ -445,12 +456,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 				// NRA-6107 §4.5: tell the channel the turn is over, so the
 				// app channel can close its SSE stream with `done` (or
-				// `error` when the turn failed). This runs AFTER the
-				// response is published: the channel closes the stream on
-				// this call, so firing it first would drop the delta.
+				// `error` when the turn failed). The turn id (published by
+				// the app channel as `app_turn_id`) lets the channel match
+				// the boundary to the stream of THIS turn, so a stale
+				// boundary from a previous turn cannot close a live stream.
 				// Null-safe: no channel manager wired, or a channel that
 				// does not implement TurnBoundary, is a no-op.
-				al.channelManager.TurnCompleted(msg.Channel, msg.ChatID, err)
+				al.channelManager.TurnCompleted(msg.Channel, msg.ChatID, msg.Metadata["app_turn_id"], err)
 			}()
 		}
 	}

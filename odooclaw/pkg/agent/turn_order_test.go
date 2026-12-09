@@ -10,85 +10,55 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/channels"
 )
 
-// orderedRecorder records, in order, when the loop publishes an outbound
-// response and when it fires the turn boundary. Both events are observed on
-// the same clock so the test can assert publish-before-boundary (§4.5).
-type orderedRecorder struct {
-	mu       sync.Mutex
-	events   []string
-	outbound chan bus.OutboundMessage
-}
-
-func (r *orderedRecorder) record(ev string) {
-	r.mu.Lock()
-	r.events = append(r.events, ev)
-	r.mu.Unlock()
-}
-
-func (r *orderedRecorder) snapshot() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]string, len(r.events))
-	copy(out, r.events)
-	return out
-}
-
-// boundarySpy fires TurnCompleted and records whether an outbound was
-// already enqueued on the bus at that moment.
-type boundarySpy struct {
+// syncSpy is a channel that records synchronous Send calls. The loop delivers
+// the response of a stream-owning channel (the app channel) synchronously
+// through Send, so the delta is on the wire before the turn boundary runs
+// (NRA-6107 round 3, CRITICAL 1). PublishOutbound only enqueues; the worker
+// that eventually delivers runs in another goroutine, which is what let the
+// boundary close the stream before the delta landed.
+type syncSpy struct {
 	fakeChannel
-	rec      *orderedRecorder
-	outbound chan bus.OutboundMessage
+	mu       sync.Mutex
+	sent     []string
+	boundary int
 }
 
-func (s *boundarySpy) TurnCompleted(chatID string, err error) {
-	// The loop enqueues the response with PublishOutbound BEFORE calling the
-	// boundary. The subscriber goroutine forwards bus outbounds to
-	// s.outbound; give it a moment to drain the message the loop just
-	// published, then record whether the response was already visible.
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		select {
-		case <-s.outbound:
-			s.rec.record("boundary-after-publish")
-			return
-		default:
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	s.rec.record("boundary-before-publish")
+func (s *syncSpy) Send(ctx context.Context, msg bus.OutboundMessage) error {
+	s.mu.Lock()
+	s.sent = append(s.sent, msg.Content)
+	s.mu.Unlock()
+	return nil
 }
 
-// TestTurnCompleted_AfterPublish pins §4.5: the loop must publish the turn
-// response on the bus BEFORE calling TurnCompleted. With the boundary fired
-// first (the bug), the app channel closes its SSE stream before the delta
-// arrives and the client never sees the turn text (CA7).
-func TestTurnCompleted_AfterPublish(t *testing.T) {
+func (s *syncSpy) TurnCompleted(chatID, turnID string, err error) {
+	s.mu.Lock()
+	s.boundary++
+	s.mu.Unlock()
+}
+
+func (s *syncSpy) snapshot() (sent []string, boundary int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.sent...), s.boundary
+}
+
+// TestTurnCompleted_DeliversResponseSynchronously pins §4.5 / CRITICAL 1: for
+// a channel the manager can reach, the loop delivers the turn response
+// SYNCHRONOUSLY (Send) before firing the turn boundary. The boundary spy and
+// the send spy share one mutex, so the assertion is that the send happened on
+// the same goroutine path that then fires the boundary — i.e. the delta is
+// delivered before the stream is closed.
+func TestTurnCompleted_DeliversResponseSynchronously(t *testing.T) {
 	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
 
-	rec := &orderedRecorder{outbound: make(chan bus.OutboundMessage, 8)}
-	spy := &boundarySpy{rec: rec, outbound: rec.outbound}
+	spy := &syncSpy{}
 	chManager, err := channels.NewManager(defaultTestConfig(t), msgBus, nil)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	chManager.RegisterChannel("app", spy)
 	al.SetChannelManager(chManager)
-
-	// Subscribe to the outbound bus directly: the manager's dispatcher only
-	// runs inside StartAll, which this unit test does not start. The
-	// subscriber forwards each outbound to rec.outbound so the boundary spy
-	// can tell whether the response was already enqueued when it fired.
-	go func() {
-		for {
-			msg, ok := msgBus.SubscribeOutbound(context.Background())
-			if !ok {
-				return
-			}
-			rec.outbound <- msg
-		}
-	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -98,41 +68,66 @@ func TestTurnCompleted_AfterPublish(t *testing.T) {
 	if err := msgBus.PublishInbound(ctx, bus.InboundMessage{
 		Channel:    "app",
 		SenderID:   "user-1",
-		ChatID:     "sess-order",
+		ChatID:     "sess-sync",
 		Content:    "hola",
-		SessionKey: "agent:main:app:sess-order",
+		SessionKey: "agent:main:app:sess-sync",
 	}); err != nil {
 		t.Fatalf("PublishInbound: %v", err)
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		evs := rec.snapshot()
-		for _, e := range evs {
-			if e == "boundary-after-publish" || e == "boundary-before-publish" {
-				goto done
+		sent, boundary := spy.snapshot()
+		if boundary > 0 {
+			if len(sent) == 0 {
+				t.Fatalf("CRITICAL 1: boundary fired but the response was never delivered synchronously (sent=%v)", sent)
 			}
+			if sent[0] != "Mock response" {
+				t.Fatalf("CRITICAL 1: delivered content = %q, want the turn response", sent[0])
+			}
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-done:
+	t.Fatalf("TurnCompleted never fired")
+}
 
-	evs := rec.snapshot()
-	var sawAfter, sawBefore bool
-	for _, e := range evs {
-		if e == "boundary-after-publish" {
-			sawAfter = true
+// TestTurnCompleted_FallsBackToBusWhenChannelUnavailable verifies the loop
+// still enqueues on the bus for a channel the manager cannot reach
+// synchronously (no channel registered), so non-app channels keep working.
+func TestTurnCompleted_FallsBackToBusWhenChannelUnavailable(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	// No channel manager wired at all: SendOutbound returns false, so the loop
+	// must fall back to PublishOutbound.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go al.Run(ctx)
+	time.Sleep(50 * time.Millisecond)
+
+	if err := msgBus.PublishInbound(ctx, bus.InboundMessage{
+		Channel:    "telegram",
+		SenderID:   "user-1",
+		ChatID:     "chat-fallback",
+		Content:    "hola",
+		SessionKey: "agent:main:telegram:direct:1",
+	}); err != nil {
+		t.Fatalf("PublishInbound: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msg, ok := msgBus.SubscribeOutbound(ctx)
+		if ok {
+			if msg.Channel != "telegram" || msg.ChatID != "chat-fallback" {
+				t.Fatalf("fallback outbound wrong: %+v", msg)
+			}
+			return
 		}
-		if e == "boundary-before-publish" {
-			sawBefore = true
-		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !sawAfter && !sawBefore {
-		t.Fatalf("TurnCompleted never fired: %v", evs)
-	}
-	if sawBefore {
-		t.Fatalf("CRITICAL 1: the turn boundary fired BEFORE the response was published (events: %v)", evs)
-	}
+	t.Fatalf("response was never enqueued on the bus for an unreachable channel")
 }
 
 // TestTurnCompleted_FiresOnPlainTurn verifies the boundary fires for the

@@ -17,6 +17,14 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/cron"
 )
 
+// drainTimeout bounds how long the turn boundary waits for the channel worker
+// to deliver the turn's pending outbounds before emitting the terminal event
+// (NRA-6107 round 3, CRITICAL 1). The app channel delivers synchronously, so
+// this is a safety net for any outbound still in the worker queue; it is kept
+// short so a stuck worker cannot hang the boundary, and on timeout the stream
+// still closes (the delta may be lost, but the stream must not leak).
+const drainTimeout = 2 * time.Second
+
 // Channel serves the /app/ HTTP surface.
 type Channel struct {
 	*channels.BaseChannel
@@ -72,30 +80,68 @@ func (c *Channel) Stop(ctx context.Context) error {
 // no stream open (a scheduled job with no client watching) the message is
 // dropped here: the turn still lands in the session transcription, which is
 // owned by the agent loop, not by this channel.
+//
+// The send is bracketed by beginSend/endSend so the turn boundary can wait
+// for the worker to deliver every outbound of the turn before closing the
+// stream (NRA-6107 round 3, CRITICAL 1): PublishOutbound only enqueues, and
+// without this the boundary would close the stream before the delta lands.
 func (c *Channel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 	if v, ok := c.streams.Load(msg.ChatID); ok {
 		stream := v.(*turnStream)
+		stream.beginSend()
+		defer stream.endSend()
 		stream.emitDelta(msg.Content)
 	}
 	return nil
 }
 
 // TurnCompleted closes the stream of the finished turn (channels.TurnBoundary).
-func (c *Channel) TurnCompleted(chatID string, err error) {
-	if v, ok := c.streams.Load(chatID); ok {
-		stream := v.(*turnStream)
-		switch {
-		case err != nil:
-			stream.finishWithError("turn_failed", err.Error())
-		case !stream.sawDelta():
-			// §5.5: a turn that ends without emitting a single delta is a
-			// failed turn — the client would otherwise see `done` with no
-			// answer. (WARNING 4.)
-			stream.finishWithError("turn_failed", "turn produced no output")
-		default:
-			stream.finish()
+//
+// turnID matches the boundary to the stream of THIS turn (NRA-6107 round 3):
+// a boundary whose turnID does not match the open stream belongs to an older
+// turn and is ignored, so a stale boundary can never close a live stream
+// (WARNING 1 / CA8). An empty turnID (a caller that does not carry identity)
+// falls back to matching by chatID only.
+//
+// Before emitting the terminal event the boundary drains the turn's pending
+// outbounds (bounded by drainTimeout), so the delta delivered by the manager's
+// worker always precedes `done`/`error` (CRITICAL 1, §4.5/CA7).
+func (c *Channel) TurnCompleted(chatID, turnID string, err error) {
+	v, ok := c.streams.Load(chatID)
+	if !ok {
+		return
+	}
+	stream := v.(*turnStream)
+	if turnID != "" && stream.turnID != turnID {
+		// The boundary belongs to a different turn: leave this stream alone.
+		return
+	}
+	// Wait (bounded) for the worker to deliver every outbound of this turn.
+	stream.drain(drainTimeout)
+	switch {
+	case err != nil && !stream.sawDelta():
+		// §5.5: `turn_failed` when the turn errored AND emitted no delta.
+		// (WARNING 2 / 4: the spec is "error y sin delta", not "o sin delta".)
+		stream.finishWithError("turn_failed", err.Error())
+	case err != nil:
+		// The turn errored but already delivered text: the client has the
+		// answer, so close with `done` rather than a misleading error.
+		stream.finish()
+	case !stream.sawDelta():
+		// The turn ended without emitting a single delta: the client would
+		// otherwise see `done` with no answer. (WARNING 4.)
+		stream.finishWithError("turn_failed", "turn produced no output")
+	default:
+		stream.finish()
+	}
+	// Free the slot only if it is still this turn's stream: a newer turn may
+	// already have claimed it (the handler's defer is the other deleter, and a
+	// double delete is a no-op, but deleting a stream that is not ours would
+	// drop the new turn's slot).
+	if cur, ok := c.streams.Load(chatID); ok {
+		if s, _ := cur.(*turnStream); s == stream {
+			c.streams.Delete(chatID)
 		}
-		c.streams.Delete(chatID)
 	}
 }
 

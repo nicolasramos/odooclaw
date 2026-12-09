@@ -594,7 +594,7 @@ func TestMessage_StreamsLifecycle(t *testing.T) {
 		}); err != nil {
 			t.Errorf("Send: %v", err)
 		}
-		ch.TurnCompleted(rec.ID, nil)
+		ch.TurnCompleted(rec.ID, "", nil)
 	}()
 
 	srv := newSSEServer(t, ch, tok)
@@ -751,7 +751,19 @@ func TestMessage_TimeoutEmitsError(t *testing.T) {
 	if last.Event != "error" || !strings.Contains(last.Data, "turn_timeout") {
 		t.Fatalf("want error turn_timeout, got %+v (events: %+v)", last, events)
 	}
-	// The turn is NOT cancelled: the stream entry is freed.
+	// The turn is NOT cancelled: the stream entry is freed. Deadline: the
+	// handler emits the error event and flushes it BEFORE the deferred
+	// streams.Delete runs, so by the time the client sees `error` the slot may
+	// still be a hair from being freed. Poll with a deadline instead of
+	// asserting immediately (WARNING 3: the old immediate assertion flaked
+	// ~1/160 runs).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, busy := ch.streams.Load(rec.ID); !busy {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if _, busy := ch.streams.Load(rec.ID); busy {
 		t.Fatal("stream must be freed after timeout")
 	}
