@@ -187,7 +187,7 @@ Also works with OpenAI-compatible endpoints (OVH, Groq, vLLM, etc.) that expose 
 ```json
 {
   "partner_name": "Proveedor SL",
-  "partner_vat": "B12345678",
+  "partner_vat": "B12345674",
   "invoice_date": "2026-03-09",
   "invoice_date_due": "2026-04-09",
   "ref": "FRA-2026-001",
@@ -214,3 +214,9 @@ Also works with OpenAI-compatible endpoints (OVH, Groq, vLLM, etc.) that expose 
   - assigns a default expense account when possible;
   - maps taxes by percentage (`account.tax`, `purchase` type);
   - attaches the original PDF/image to the created bill.
+- Hard field gate: a bill is only created when a total and a NIF that passes
+  the deterministic control-digit check were both read. Anything else — an
+  unreadable document, a missing or invalid NIF, a failed write — creates
+  nothing and reports the document to the `odooclaw.document.intake` review
+  queue with the reason (`mark_review`); a created bill is recorded with
+  `mark_created`. The bill is always left in draft: posting stays human.

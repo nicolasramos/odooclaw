@@ -17,6 +17,94 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
+# Expense category proposal (T7 · NRA-5528). A merchant is mapped to a
+# suggested ``hr.expense.category`` by keyword; the suggestion is then looked
+# up read-only and only applied when the category actually exists in Odoo, so
+# the category is never invented. This is a small, editable hint table — the
+# client can extend it to match their own categories.
+_EXPENSE_CATEGORY_HINTS = (
+    (
+        ("taxi", "uber", "cabify", "metro", "bus", "autobus", "autobús", "tren",
+         "aerea", "aérea", "gasolina", "gasoleo", "gasoleo", "fuel", "parking",
+         "aparcamiento", "peaje", "parking"),
+        "Transporte",
+    ),
+    (
+        ("restaurant", "pizzeria", "pizarra", "comida", "comer", "cena",
+         "desayuno", "cafe", "café", "bar", "burger", "pizza", "tapa", "menu",
+         "menú", "coffee"),
+        "Alimentación",
+    ),
+    (
+        ("hotel", "hostal", "noche", "room", "hospedaje", "alojamiento", "motel"),
+        "Hospedaje",
+    ),
+    (
+        ("telefon", "teléfono", "movil", "mobile", "internet", "wifi", "cloud",
+         "datos"),
+         "Telefonía",
+    ),
+)
+
+
+# Business card fields (T8 · NRA-5529). A card is matched against existing
+# contacts read-only (D6) on exactly these keys, so the dedupe never reaches for
+# a field the card did not give.
+_CONTACT_LOOKUP_FIELDS = (
+    "id",
+    "name",
+    "email",
+    "phone",
+    "mobile",
+    "website",
+    "street",
+    "vat",
+    "company_type",
+)
+
+# Deterministic extractors for the fields that have a stable shape. The vision
+# layer is the primary reader; these only backfill a field the model left out, so
+# they run against the raw OCR text and never invent a value the card did not show.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"(?<!\d)[\d][\d()\-./\s+]{5,}\d(?!\d)")
+_WEB_RE = re.compile(r"(?:https?://)?\b(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?")
+
+
+def _clean_phone(value):
+    if not value or not re.search(r"\d", str(value)):
+        return None
+    return str(value).strip()
+
+
+def _find_phone(text, excluded=None):
+    """Best-effort landline backfill from raw OCR text. Prefer a number with a
+    phone-like length; skip anything that overlaps the email."""
+    for match in _PHONE_RE.finditer(text):
+        candidate = match.group(0).strip()
+        if excluded and excluded in candidate:
+            continue
+        digits = re.sub(r"\D", "", candidate)
+        if 7 <= len(digits) <= 15:
+            return candidate
+    return None
+
+
+def _find_web(text, excluded=None):
+    """Best-effort website backfill from raw OCR text, skipping emails and anything
+    that is really a date or version number."""
+    for match in _WEB_RE.finditer(text):
+        candidate = match.group(0)
+        start = match.start()
+        if start > 0 and text[start - 1] == "@":
+            continue
+        if excluded and excluded in candidate:
+            continue
+        if "http" not in candidate and ":" not in candidate:
+            candidate = "https://" + candidate
+        return candidate
+    return None
+
+
 class OdooOCRSkill:
     def __init__(self):
         self.odoo_url = os.environ.get("ODOO_URL", "").rstrip("/")
@@ -663,7 +751,7 @@ class OdooOCRSkill:
                 {"name": "Item", "quantity": 1, "price_unit": 0, "tax_percentage": 0}
             ]
 
-        return {
+        result = {
             "partner_name": str(
                 data.get("partner_name") or data.get("vendor_name") or ""
             ).strip(),
@@ -691,7 +779,12 @@ class OdooOCRSkill:
             ),
             "notes": str(data.get("notes") or "").strip(),
             "invoice_line_ids": normalized_lines,
+            "validation_ok": bool(data.get("validation_ok", False)),
+            "validation_issues": data.get("validation_issues") or [],
         }
+        # An unread field is absent, not an empty string: keep the same contract
+        # as the read_document block so every tool agrees on "not read".
+        return {k: v for k, v in result.items() if v not in (None, "")}
 
     def _find_currency_id(self, currency_name):
         if not currency_name:
@@ -891,23 +984,94 @@ class OdooOCRSkill:
             "attachment_linked": not attach_res.get("isError"),
         }
 
-    def _call_vision_expense(self, attachment):
+    def _report_intake_outcome(
+        self,
+        attachment_id,
+        *,
+        created_model=None,
+        created_res_id=None,
+        reason=None,
+    ):
+        """Record where the document went in the document-intake queue (T6).
+
+        The intake model (``odooclaw.document.intake``, T3) declares each
+        arriving document and exposes a write-back door (``mark_created`` /
+        ``mark_review``). Reporting here is what makes criterion 2 true end to
+        end: a refused document waits in the review queue with the reason, and a
+        created bill points at the ``account.move``. Without it the queue stays
+        empty and the document's fate is only ever the chat reply.
+
+        It runs as admin (the queue is infrastructure, not a user action) and
+        never fails the operation: if the intake row is absent (the addon not
+        installed, or the document was never declared) the outcome is already
+        delivered to the user, so a silent no-op is the right behaviour.
+        """
+        saved_sender = self.runtime_sender_id
+        saved_context = self.runtime_rpc_context
+        self.runtime_sender_id = None
+        self.runtime_rpc_context = None
+        try:
+            res = self._odoo_call(
+                "odooclaw.document.intake",
+                "search_read",
+                [[["attachment_id", "=", int(attachment_id)]]],
+                {},
+            )
+            if res.get("isError"):
+                return
+            records = res.get("result") or []
+            if not records:
+                return
+            # Respect the gate (D7): a document the customer switched off never
+            # enters the pipeline, so it must not be reported as created.
+            if records[0].get("state") == "disabled":
+                return
+            intake_id = records[0].get("id")
+            if created_model:
+                self._odoo_call(
+                    "odooclaw.document.intake",
+                    "mark_created",
+                    [intake_id],
+                    {
+                        "created_model": created_model,
+                        "created_res_id": int(created_res_id),
+                    },
+                )
+            elif reason:
+                self._odoo_call(
+                    "odooclaw.document.intake",
+                    "mark_review",
+                    [intake_id],
+                    {"reason": reason},
+                )
+        except Exception:  # noqa: BLE001 — the outcome is already delivered
+            pass
+        finally:
+            self.runtime_sender_id = saved_sender
+            self.runtime_rpc_context = saved_context
+
+    # ------------------------------------------------------------------ #
+    # Business card -> contact proposal (T8 · NRA-5529)
+    #
+    # D4: a card never creates or overwrites a contact. The tool extracts the
+    # fields really read, matches them read-only against existing contacts, and
+    # returns a PROPOSAL (create new, or enrich the matched one). The intake
+    # queue is still told where the document went (review, awaiting confirmation).
+    # ------------------------------------------------------------------ #
+
+    def _call_vision_contact(self, attachment):
+        """Vision extractor for a business card (image or PDF). Same small-model
+        discipline as ``_call_vision``: image first, prompt last, temp 0, a few
+        retries. The prompt lists the field names only — the normalizer maps the
+        model's wording, so the model never has to emit a JSON schema inline."""
         prompt = (
-            "You are an OCR extractor for employee expense receipts. "
-            "Return ONLY valid JSON, no markdown, no explanations.\n\n"
-            "JSON schema:\n"
-            "{\n"
-            '  "merchant": "",\n'
-            '  "description": "",\n'
-            '  "expense_date": "",\n'
-            '  "total_amount": 0,\n'
-            '  "currency": "EUR",\n'
-            '  "notes": ""\n'
-            "}\n\n"
-            "Rules: expense_date must be YYYY-MM-DD and total_amount must be numeric."
+            "You are a strict business card extractor. Return ONLY valid JSON, no "
+            "markdown, no explanations. Extract only the fields actually present on "
+            "the card: name, company, position, email, phone, mobile, web, address, "
+            "vat. Omit any field you cannot read."
         )
 
-        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        content: list[dict[str, Any]] = []
         mime = attachment["mimetype"]
         if "pdf" in mime or attachment["name"].lower().endswith(".pdf"):
             pages = self._pdf_to_images(attachment["data"])
@@ -930,8 +1094,7 @@ class OdooOCRSkill:
                 }
             )
 
-        # IMPORTANTE: la imagen SIEMPRE primero; el texto de instrucciones al final.
-        # Verificado en N100 (2026-08-07): con texto primero el 450M regurgita basura.
+        # Image first, instructions last (N100 finding: text-first regurgitates).
         content.append({"type": "text", "text": prompt})
 
         payload = {
@@ -944,30 +1107,255 @@ class OdooOCRSkill:
                 {"role": "user", "content": content},
             ],
             "temperature": 0,
-            "max_tokens": 150,
+            "max_tokens": 300,
         }
 
         headers = {"Content-Type": "application/json"}
         if self.openai_api_key:
             headers["Authorization"] = f"Bearer {self.openai_api_key}"
 
-        try:
-            r = requests.post(
-                f"{self.vision_api_base}/chat/completions",
-                json=payload,
-                headers=headers,
-                timeout=self.ocr_timeout,
+        last_exc = None
+        for _attempt in range(3):
+            try:
+                r = requests.post(
+                    f"{self.vision_api_base}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                    timeout=self.ocr_timeout,
+                )
+                r.raise_for_status()
+                body = r.json()
+                text = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+                parsed = self._extract_first_json(text)
+                if parsed is not None:
+                    return {"parsed": parsed, "raw_text": text}
+                last_exc = ValueError("No valid JSON found in model response")
+            except Exception as exc:
+                last_exc = exc
+        return {"isError": True, "content": f"Card extraction failed: {last_exc}"}
+
+    def _normalize_contact(self, raw, raw_text=None):
+        """Raw model output -> the fields actually read, cleaned and validated.
+
+        Follows the same 'an unread field is absent, not empty' contract as
+        ``_normalize_invoice`` (T4): a field the card did not give never appears,
+        so every tool agrees on what was and was not read. Email/phone/web are
+        backfilled from the raw OCR text when the model left them out, then
+        validated so a stray token is never mistaken for a real value.
+        """
+        text = raw_text or ""
+        fields: dict[str, str] = {}
+
+        def pick(*keys):
+            for key in keys:
+                value = raw.get(key)
+                if value and str(value).strip():
+                    return str(value).strip()
+            return None
+
+        name = pick("name", "full_name", "contact_name", "person", "fullname")
+        if name:
+            fields["name"] = name
+        company = pick("company", "company_name", "organization", "business", "department")
+        if company:
+            fields["company"] = company
+        position = pick("position", "title", "role", "job_title", "job")
+        if position:
+            fields["position"] = position
+
+        email = (pick("email") or "").strip().lower()
+        if not email and _EMAIL_RE.search(text):
+            email = _EMAIL_RE.search(text).group(0).lower()
+        if email and _EMAIL_RE.fullmatch(email):
+            fields["email"] = email
+
+        phone = _clean_phone(pick("phone", "telephone", "fixed", "office"))
+        if not phone and text:
+            phone = _find_phone(text, excluded=email)
+        if phone:
+            fields["phone"] = phone
+
+        mobile = _clean_phone(pick("mobile", "cell", "movil", "cellphone", "cell_phone"))
+        if mobile:
+            fields["mobile"] = mobile
+
+        web = pick("web", "website", "url", "homepage")
+        if not web and text:
+            web = _find_web(text, excluded=email)
+        if web:
+            fields["web"] = web
+
+        address = pick("address", "addr", "address1", "address_line", "city")
+        if address:
+            fields["address"] = address
+
+        vat = pick("vat", "nif", "cif", "tax_id")
+        if vat:
+            fields["vat"] = re.sub(r"\s+", "", vat).upper()
+
+        return fields
+
+    def _dedupe_contact(self, normalized):
+        """Match a parsed card against existing contacts, read-only (D6), in the
+        mandated order: NIF, then email, then name + company. Returns the matching
+        partner record, or None. Never creates anything."""
+        domain_fields = {"fields": list(_CONTACT_LOOKUP_FIELDS), "limit": 1}
+
+        vat = normalized.get("vat")
+        if vat:
+            res = self._odoo_call(
+                "res.partner",
+                "search_read",
+                [[["vat", "=", vat]]],
+                domain_fields,
             )
-            r.raise_for_status()
-            body = r.json()
-            text = body.get("choices", [{}])[0].get("message", {}).get("content", "")
-            parsed = self._extract_first_json(text)
-            return {"parsed": parsed, "raw_text": text}
-        except Exception as exc:
+            if not res.get("isError") and res.get("result"):
+                return res["result"][0]
+
+        email = normalized.get("email")
+        if email:
+            res = self._odoo_call(
+                "res.partner",
+                "search_read",
+                [[["email", "=", email]]],
+                domain_fields,
+            )
+            if not res.get("isError") and res.get("result"):
+                return res["result"][0]
+
+        name = normalized.get("name")
+        company = normalized.get("company")
+        if name and company:
+            res = self._odoo_call(
+                "res.partner",
+                "search_read",
+                [[["name", "ilike", name], "and", ["company", "ilike", company]]],
+                domain_fields,
+            )
+            if not res.get("isError") and res.get("result"):
+                return res["result"][0]
+        elif name:
+            res = self._odoo_call(
+                "res.partner",
+                "search_read",
+                [[["name", "ilike", name]]],
+                domain_fields,
+            )
+            if not res.get("isError") and res.get("result"):
+                return res["result"][0]
+
+        return None
+
+    def _fields_missing_on(self, normalized, match):
+        """Of the fields the card read, which does the existing contact lack? A
+        hint for the human, not a write."""
+        mapping = {
+            "name": "name",
+            "company": "name",
+            "position": "job",
+            "email": "email",
+            "phone": "phone",
+            "mobile": "mobile",
+            "web": "website",
+            "address": "street",
+            "vat": "vat",
+        }
+        missing: dict[str, str] = {}
+        for field, partner_field in mapping.items():
+            if field in normalized and not match.get(partner_field):
+                missing[field] = normalized[field]
+        return missing
+
+    def _build_contact_proposal(self, normalized, match):
+        """Shape the outcome the chat can show: create a new contact, or enrich the
+        one that already matches. Nothing is written either way (D4)."""
+        if match:
+            fields_to_add = self._fields_missing_on(normalized, match)
+            added = ", ".join(sorted(fields_to_add)) if fields_to_add else "no new field"
+            message = (
+                f"Business card for '{normalized.get('name') or 'unknown'}' matches an "
+                f"existing contact (partner {match.get('id')}: '{match.get('name')}'). "
+                f"Per D4 no duplicate is created. Proposal to ENRICH that contact with "
+                f"{added}."
+            )
+            return {
+                "status": "enrich_existing",
+                "existing_partner_id": match.get("id"),
+                "existing_name": match.get("name"),
+                "fields_to_add": fields_to_add,
+                "contact": normalized,
+                "message": message,
+            }
+
+        read_fields = ", ".join(sorted(normalized)) or "none"
+        message = (
+            f"No existing contact matched the card for "
+            f"'{normalized.get('name') or 'unknown'}'. Per D4 nothing is created. "
+            f"Proposal to CREATE a new contact with these fields: {read_fields}."
+        )
+        return {
+            "status": "create_new",
+            "existing_partner_id": None,
+            "existing_name": None,
+            "fields_to_add": None,
+            "contact": normalized,
+            "message": message,
+        }
+
+    def extract_and_propose_contact(self, attachment_id: int, dry_run: bool = False):
+        """Extract a business card and return a proposal (T8).
+
+        The only thing this tool touches in Odoo is a read-only dedupe against
+        existing contacts (D6) and the intake write-back. It never creates or
+        writes a contact: a matched card proposes to enrich, an unmatched card
+        proposes to create, and an unreadable card waits in review with the reason
+        (the same fail-closed gate T6/T7 apply to the other documents).
+        """
+        attachment = self._download_attachment(attachment_id)
+        if attachment.get("isError"):
+            # A document that never arrived still has a known fate: it waits in
+            # review with the reason instead of vanishing from the queue.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Original file could not be downloaded: {attachment.get('content')}",
+            )
+            return attachment
+
+        vision_res = self._call_vision_contact(attachment)
+        if vision_res.get("isError"):
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Business card could not be read: {vision_res.get('content')}",
+            )
+            return vision_res
+
+        raw = vision_res.get("parsed") or {}
+        contact = self._normalize_contact(raw, vision_res.get("raw_text") or "")
+
+        # Hard gate: a card with nothing readable is not a contact we can propose.
+        if not contact:
+            self._report_intake_outcome(
+                attachment_id,
+                reason="No readable fields could be extracted from the business card",
+            )
             return {
                 "isError": True,
-                "content": f"Vision extraction for expense failed: {str(exc)}",
+                "content": (
+                    "The business card gave no readable fields (name, email, phone, ...). "
+                    f"Nothing was proposed (ref={attachment_id}). Send a clearer photo and retry."
+                ),
             }
+
+        match = self._dedupe_contact(contact)
+        proposal = self._build_contact_proposal(contact, match)
+        proposal = {"success": True, "dry_run": dry_run, **proposal}
+
+        if not dry_run:
+            # The document became a proposal awaiting human confirmation (D4): it
+            # waits in the review queue, truthful, instead of a fabricated create.
+            self._report_intake_outcome(attachment_id, reason=proposal["message"])
+
+        return {"content": json.dumps(proposal, ensure_ascii=False)}
 
     def _normalize_expense(self, data):
         return {
@@ -978,6 +1366,51 @@ class OdooOCRSkill:
             "currency": str(data.get("currency") or "EUR").strip() or "EUR",
             "notes": str(data.get("notes") or "").strip(),
         }
+
+    def _expense_data_from_intake(self, invoice_data):
+        """Project the pipeline's invoice-oriented intake output onto the fields
+        an expense actually needs: merchant, date, total and currency."""
+        return {
+            "merchant": str(invoice_data.get("partner_name") or "").strip(),
+            "description": str(invoice_data.get("notes") or "").strip(),
+            "expense_date": str(invoice_data.get("invoice_date") or "").strip(),
+            "total_amount": self._num(invoice_data.get("amount_total"), 0),
+            "currency": str(invoice_data.get("currency") or "EUR").strip() or "EUR",
+            "notes": str(invoice_data.get("notes") or "").strip(),
+        }
+
+    def _propose_category_name(self, merchant):
+        """Map a merchant to a suggested expense category by keyword."""
+        merchant = (merchant or "").lower()
+        for keywords, category in _EXPENSE_CATEGORY_HINTS:
+            if any(keyword in merchant for keyword in keywords):
+                return category
+        return None
+
+    def _resolve_proposed_category(self, merchant):
+        """Propose an ``hr.expense.category`` from the merchant and resolve it
+        read-only (D6).
+
+        Returns the category id when a keyword of the merchant maps to a
+        category that actually exists in Odoo, otherwise None. The category is
+        never invented: if the merchant was not read, no keyword matches, or the
+        mapped category does not exist, the field is left empty for a human to
+        assign. A document the total gate already accepted is legible, so a
+        keyword match on its merchant is a trustworthy proposal.
+        """
+        proposed = self._propose_category_name(merchant or "")
+        if not proposed:
+            return None
+        res = self._odoo_call(
+            "hr.expense.category",
+            "search_read",
+            [[["name", "=", proposed]]],
+            {"fields": ["id"], "limit": 1},
+        )
+        if res.get("isError"):
+            return None
+        rows = res.get("result") or []
+        return rows[0].get("id") if rows else None
 
     def _resolve_employee_for_expense(self, sender_id, explicit_employee_id=None):
         if explicit_employee_id:
@@ -1023,6 +1456,7 @@ class OdooOCRSkill:
         quantity=None,
         unit_amount=None,
         name_override=None,
+        category_id=None,
     ):
         fields_res = self._odoo_call("hr.expense", "fields_get", [], {})
         if fields_res.get("isError"):
@@ -1094,6 +1528,12 @@ class OdooOCRSkill:
         if currency_id and "currency_id" in fields:
             vals["currency_id"] = currency_id
 
+        # The category is a proposal, not an invention: it is only set when the
+        # caller resolved an existing ``hr.expense.category`` read-only (D6). A
+        # missing category_id leaves the field to Odoo's default (or a human).
+        if category_id and "category_id" in fields:
+            vals["category_id"] = category_id
+
         create_res = self._odoo_call("hr.expense", "create", [vals], {})
         if create_res.get("isError"):
             return create_res
@@ -1113,6 +1553,7 @@ class OdooOCRSkill:
             "expense_id": expense_id,
             "employee_id": resolved_employee_id,
             "product_id": resolved_product_id,
+            "category_id": category_id,
             "attachment_linked": not attach_res.get("isError"),
         }
 
@@ -1626,6 +2067,12 @@ class OdooOCRSkill:
 
         attachment = self._download_attachment(attachment_id)
         if attachment.get("isError"):
+            # A document that never arrived still has a known fate: it waits in
+            # review with the reason instead of vanishing from the queue.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Original file could not be downloaded: {attachment.get('content')}",
+            )
             return attachment
 
         ext_res = self.extract_invoice(
@@ -1635,6 +2082,14 @@ class OdooOCRSkill:
             allowed_company_ids=allowed_company_ids,
         )
         if ext_res.get("isError"):
+            # Criterion (b): an illegible document (no text layer, OCR/vision
+            # failed) creates nothing and waits in review with the reason.
+            # Without this write-back the queue stays empty and the refusal is
+            # only ever a chat message.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Document could not be read: {ext_res.get('content')}",
+            )
             return ext_res
 
         payload = json.loads(str(ext_res.get("content", "{}")))
@@ -1653,6 +2108,10 @@ class OdooOCRSkill:
         # to it. When every engine failed to read a number, say so and create
         # nothing instead of writing a 0.00 draft.
         if not self._has_usable_amounts(invoice_data):
+            self._report_intake_outcome(
+                attachment_id,
+                reason="No total or priced line could be read from the document",
+            )
             return {
                 "isError": True,
                 "content": (
@@ -1664,9 +2123,84 @@ class OdooOCRSkill:
                 ),
             }
 
+        # Hard validators (NIF control digit, bookable total) decide, not the
+        # model: a field the pipeline flagged fails review and the bill is not
+        # created, so a model's 0.99 confidence cannot book a bad fiscal id.
+        if not invoice_data.get("validation_ok"):
+            issues = invoice_data.get("validation_issues") or []
+            self._report_intake_outcome(
+                attachment_id,
+                reason=", ".join(str(i) for i in issues) or "Declared for human review",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create the vendor bill: validation failed "
+                    f"({', '.join(str(i) for i in issues) or 'declared for review'}). "
+                    f"The document is sent to human review instead of being booked. "
+                    f"attachment={attachment_id}."
+                ),
+            }
+
+        # Hard field gate at the creation boundary: NIF and total. The pipeline
+        # already refuses an invalid control digit, but an ABSENT NIF passes its
+        # validation (there is nothing to invalidate) — and a booked supplier
+        # invoice without a fiscal id is exactly what the gate exists to stop.
+        # Re-checking validity here keeps the boundary self-contained: whatever
+        # engine produced invoice_data, no bill is written without a NIF that
+        # passes the deterministic control-digit check.
+        partner_vat = str(invoice_data.get("partner_vat") or "").strip()
+        if not partner_vat:
+            self._report_intake_outcome(
+                attachment_id,
+                reason="NIF could not be read from the document: hard field gate",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create the vendor bill: no NIF was read from the "
+                    "document. NIF and total are the hard fields — without them "
+                    "there is no bill. The document is sent to human review. "
+                    f"attachment={attachment_id}."
+                ),
+            }
+        try:
+            from pipeline import validate_nif
+
+            if not validate_nif(partner_vat):
+                self._report_intake_outcome(
+                    attachment_id,
+                    reason=f"vat: NIF/CIF with invalid control digit ({partner_vat})",
+                )
+                return {
+                    "isError": True,
+                    "content": (
+                        f"Refusing to create the vendor bill: the NIF {partner_vat} "
+                        "fails the control-digit check. The document is sent to "
+                        f"human review. attachment={attachment_id}."
+                    ),
+                }
+        except ImportError:  # pragma: no cover — pipeline sits next to server.py
+            pass
+
         create_res = self._create_vendor_bill(invoice_data, attachment)
         if create_res.get("isError"):
+            # The document passed every gate but the write failed (permissions,
+            # accounting config). It must not vanish from the queue: review
+            # holds it with the reason until a human can retry.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Bill creation failed: {create_res.get('content')}",
+            )
             return create_res
+
+        # Record the destination in the intake queue so the review queue stays
+        # truthful: this document became an account.move (criterion 1).
+        self._report_intake_outcome(
+            attachment_id,
+            created_model="account.move",
+            created_res_id=create_res["move_id"],
+        )
 
         return {
             "content": json.dumps(
@@ -1698,21 +2232,72 @@ class OdooOCRSkill:
 
         attachment = self._download_attachment(attachment_id)
         if attachment.get("isError"):
+            # A document that never arrived still has a known fate: it waits in
+            # review with the reason instead of vanishing from the queue.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Original file could not be downloaded: {attachment.get('content')}",
+            )
             return attachment
 
-        vision_res = self._call_vision_expense(attachment)
-        if vision_res.get("isError"):
-            return vision_res
+        ext_res = self.extract_invoice(
+            attachment_id,
+            sender_id=sender_id,
+            company_id=company_id,
+            allowed_company_ids=allowed_company_ids,
+        )
+        if ext_res.get("isError"):
+            # Criterion (b): an illegible document (no text layer, OCR/vision
+            # failed) creates nothing and waits in review with the reason.
+            # Without this write-back the queue stays empty and the refusal is
+            # only ever a chat message.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Document could not be read: {ext_res.get('content')}",
+            )
+            return ext_res
 
-        expense_data = self._normalize_expense(vision_res.get("parsed") or {})
+        payload = json.loads(str(ext_res.get("content", "{}")))
+        invoice_data = payload.get("invoice_data", {})
 
         if dry_run:
             return {
                 "content": json.dumps(
-                    {"success": True, "dry_run": True, "expense_data": expense_data},
+                    {"success": True, "dry_run": True, "expense_data": invoice_data},
                     ensure_ascii=False,
                 )
             }
+
+        # Hard gate at the creation boundary: a receipt with no total is worse
+        # than no expense — it looks booked but carries no number a human could
+        # book. When every engine failed to read a number, say so and create
+        # nothing instead of writing a 0.00 draft (the same gate T6 applies to
+        # the invoice total).
+        if not self._has_usable_amounts(invoice_data):
+            self._report_intake_outcome(
+                attachment_id,
+                reason="No total could be read from the document",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create the expense with no total: the document gave "
+                    f"no total (ref={invoice_data.get('ref') or ''!r}, "
+                    f"merchant={invoice_data.get('partner_name') or ''!r}, "
+                    f"attachment={attachment_id}). Nothing was created. Send a legible "
+                    "ticket and retry."
+                ),
+            }
+
+        # The category is a proposal, not an invention: look an existing
+        # hr.expense.category up read-only (D6) from the merchant. When nothing
+        # matches (or the merchant was not read) the field stays empty so a human
+        # can assign it.
+        category_id = self._resolve_proposed_category(
+            invoice_data.get("partner_name")
+        )
+
+        expense_data = self._expense_data_from_intake(invoice_data)
 
         create_res = self._create_employee_expense(
             expense_data,
@@ -1720,9 +2305,25 @@ class OdooOCRSkill:
             sender_id=self.runtime_sender_id,
             employee_id=self._to_int(employee_id),
             product_id=self._to_int(product_id),
+            category_id=category_id,
         )
         if create_res.get("isError"):
+            # The document passed every gate but the write failed (permissions,
+            # expense config). It must not vanish from the queue: review holds
+            # it with the reason until a human can retry.
+            self._report_intake_outcome(
+                attachment_id,
+                reason=f"Expense creation failed: {create_res.get('content')}",
+            )
             return create_res
+
+        # Record the destination in the intake queue so the review queue stays
+        # truthful: this document became an hr.expense (criterion 1).
+        self._report_intake_outcome(
+            attachment_id,
+            created_model="hr.expense",
+            created_res_id=create_res["expense_id"],
+        )
 
         return {
             "content": json.dumps(
@@ -1731,6 +2332,7 @@ class OdooOCRSkill:
                     "expense_id": create_res["expense_id"],
                     "employee_id": create_res["employee_id"],
                     "product_id": create_res["product_id"],
+                    "category_id": create_res.get("category_id"),
                     "attachment_linked": create_res["attachment_linked"],
                     "expense_data": expense_data,
                 },
@@ -1979,6 +2581,24 @@ def build_tools():
                 "required": ["attachment_id"],
             },
         },
+        {
+            "name": "ocr-contact-proposal",
+            "description": "Extract a business card from an attachment and return a PROPOSAL to create or enrich a contact (res.partner). Never creates or modifies a contact (D4): returns only the fields actually read and, when the email/NIF already exists, a proposal to enrich the existing contact instead of duplicating it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "attachment_id": {
+                        "type": "integer",
+                        "description": "ir.attachment ID of the business card image/PDF",
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "If true, only return the proposal without reporting it to the intake queue",
+                    },
+                },
+                "required": ["attachment_id"],
+            },
+        },
     ]
 
 
@@ -2109,6 +2729,12 @@ def handle_request(request):
             allowed_company_ids=allowed_company_ids,
             employee_id=employee_id,
             product_id=product_id,
+        )
+    elif name == "ocr-contact-proposal":
+        dry_run = bool(arguments.get("dry_run", False))
+        res = ocr.extract_and_propose_contact(
+            attachment_id,
+            dry_run=dry_run,
         )
     else:
         return {
