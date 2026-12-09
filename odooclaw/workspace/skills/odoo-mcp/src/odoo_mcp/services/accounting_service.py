@@ -5,6 +5,7 @@ from datetime import date, datetime
 from typing import Any, cast
 
 from odoo_mcp.core.client import OdooClient
+from odoo_mcp.core.field_schema import require_fields
 from odoo_mcp.services.capability_service import (
     build_success_response,
     build_unsupported_response,
@@ -620,6 +621,26 @@ def get_ar_ap_aging(
             "account.move model is not available in this Odoo instance.",
             ["account.move"],
         )
+
+    # Everything below hand-lists fields. Check them against this instance first,
+    # so a renamed or missing one is reported (naming odoo_get_model_schema)
+    # instead of failing inside Odoo's search_read with an opaque error.
+    require_fields(
+        client,
+        "account.move",
+        (
+            "state",
+            "payment_state",
+            "move_type",
+            "name",
+            "partner_id",
+            "invoice_date_due",
+            "amount_residual",
+            "currency_id",
+        ),
+        "odoo_get_ar_ap_aging",
+        sender_id=sender_id,
+    )
 
     mapping = {
         "receivable": ["out_invoice", "out_refund"],

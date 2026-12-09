@@ -41,6 +41,8 @@ import time
 from collections.abc import Iterable
 from typing import Any, cast
 
+from odoo_mcp.core.exceptions import OdooRPCError
+
 _logger = logging.getLogger(__name__)
 
 FIELD_CACHE_TTL_SECONDS = 60.0
@@ -107,6 +109,51 @@ def reset_field_cache() -> None:
     _field_cache.clear()
     _field_cache_timestamps.clear()
     _unreadable_cache.clear()
+
+
+def require_fields(
+    client: Any,
+    model: str,
+    fields: Iterable[str],
+    tool: str,
+    sender_id: int | None = None,
+) -> None:
+    """Fail early, naming ``odoo_get_model_schema``, when *model* lacks *fields*.
+
+    A specialized tool asserts "I know how to do X on this model", and the
+    instance it is talking to has no obligation to agree: a field can be
+    renamed between Odoo versions, or live in a module the client never
+    installed. Left to ``search_read``, that disagreement surfaces as an opaque
+    RPC error the caller cannot act on (github.com/nicolasramos/odooclaw#82).
+
+    Args:
+        client: The Odoo client used for ``fields_get``.
+        model: Model the tool reads, e.g. ``account.move``.
+        fields: Fields *tool* cannot work without.
+        tool: MCP tool name, named back in the error so the caller knows which
+            tool reported it.
+        sender_id: Caller id; ``fields_get`` is per user, so the schema the
+            check reads is the one this caller would actually get.
+
+    Raises:
+        OdooRPCError: listing the missing fields and pointing at
+            ``odoo_get_model_schema`` for the full map.
+
+    An unavailable schema is not a missing field: when ``fields_get`` is
+    denied, times out or answers nothing, there is no evidence, and refusing
+    the call on no evidence would break every instance that hides its schema.
+    """
+    schema = get_field_schema(client, model, sender_id)
+    if not schema:
+        return
+    missing = [name for name in fields if name not in schema]
+    if not missing:
+        return
+    raise OdooRPCError(
+        f"{tool} needs field(s) {missing} on '{model}', which this instance does not expose "
+        f"to this caller. Call odoo_get_model_schema('{model}') to see what this instance "
+        f"actually has, then retry with the model or the fields that exist here."
+    )
 
 
 def select_summary_fields(
