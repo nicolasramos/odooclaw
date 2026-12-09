@@ -70,6 +70,25 @@ func (s *SessionMemoryStore) SetLastBatch(key string, ref BatchRef) error {
 	return s.Save(key, mem)
 }
 
+// DiscardBatch gives up on the session's pending batch: the pending entries
+// are emptied and the last batch pointer records the discard, so the model
+// can propose again instead of being stuck on a batch the ledger refuses.
+func (s *SessionMemoryStore) DiscardBatch(key string, ref BatchRef) error {
+	mem, err := s.Load(key)
+	if err != nil {
+		return err
+	}
+	if mem == nil {
+		mem = &SessionMemory{Key: key}
+	}
+	mem.PendingBatch = nil
+	if ref.At.IsZero() {
+		ref.At = time.Now().UTC()
+	}
+	mem.LastBatch = &ref
+	return s.Save(key, mem)
+}
+
 // RememberFailure stores a structured registry failure, deduplicated by
 // module (the newest message wins) and capped at MaxRememberedFailures.
 func (s *SessionMemoryStore) RememberFailure(key string, failure FailedAttempt) error {

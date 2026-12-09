@@ -203,6 +203,7 @@ func NewAgentInstance(
 		toolsRegistry.Register(tools.NewDevBatchAddTool(devClient, devSessionStore))
 		toolsRegistry.Register(tools.NewDevBatchApplyTool(devClient, devSessionStore))
 		toolsRegistry.Register(tools.NewDevBatchRollbackTool(devClient, devSessionStore))
+		toolsRegistry.Register(tools.NewDevBatchDiscardTool(devClient, devSessionStore))
 		toolsRegistry.Register(tools.NewDevForgetFailureTool(devClient, devSessionStore))
 	}
 	if engine, err := tools.NewRetrievalEngine(tools.NewSynonymRewriter()); err == nil {

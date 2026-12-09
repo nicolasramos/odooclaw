@@ -21,6 +21,10 @@ type batchTestServer struct {
 	applyBody    map[string]any
 	applyFailure map[string]any
 	detailKind   map[int]map[string]any
+	// discardBody records the last discard call; discardStatus is what the
+	// fake ledger answers (empty = the endpoint does not exist yet).
+	discardBody   map[string]any
+	discardStatus string
 }
 
 func newBatchTestServer(t *testing.T) (*batchTestServer, *DevClient, *corememory.SessionMemoryStore) {
@@ -77,6 +81,16 @@ func newBatchTestServer(t *testing.T) (*batchTestServer, *DevClient, *corememory
 			case "rollback":
 				result = map[string]any{
 					"id": 7, "reference": "EVB-0007", "status": "rolled_back",
+					"changes": []any{},
+				}
+			case "discard":
+				fake.discardBody = req.Params
+				status := fake.discardStatus
+				if status == "" {
+					status = "discarded"
+				}
+				result = map[string]any{
+					"id": 7, "reference": "EVB-0007", "status": status,
 					"changes": []any{},
 				}
 			}
@@ -302,5 +316,98 @@ func TestBatchRollbackWithoutAppliedBatch(t *testing.T) {
 	res := tool.Execute(context.Background(), map[string]any{})
 	if !res.IsError || !strings.Contains(res.ForLLM, "no applied batch") {
 		t.Fatalf("expected the no-batch error: %s", res.ForLLM)
+	}
+}
+
+// NRA-6016 review: a failed batch must have a way out inside the session.
+// The pending batch survives the failure (the changes are still proposed),
+// and dev_batch_discard empties it so the model can start over instead of
+// being stuck on a batch the ledger refuses.
+func TestBatchDiscardClearsPendingAfterFailure(t *testing.T) {
+	fake, client, store := newBatchTestServer(t)
+	fake.applyFailure = map[string]any{
+		"id": 7, "reference": "EVB-0007", "status": "failed",
+		"apply_error": "batch_failed", "message": "while parsing security/oc_acl.xml:3",
+		"failure": map[string]any{
+			"module": "oc_acl_x", "model": "ir.model.access",
+			"dependency": "base.group_user", "file": "security/oc_acl.xml",
+			"line": 3, "message": "while parsing security/oc_acl.xml:3",
+		},
+	}
+	fake.detailKind[200] = map[string]any{
+		"id": 200, "reference": "EVO-0200", "status": "validated", "kind": "module",
+		"payload": `{"module": "oc_acl_x"}`,
+	}
+	add := NewDevBatchAddTool(client, store)
+	setContext(add)
+	apply := NewDevBatchApplyTool(client, store)
+	setContext(apply)
+	discard := NewDevBatchDiscardTool(client, store)
+	setContext(discard)
+	ctx := context.Background()
+
+	add.Execute(ctx, map[string]any{"change_id": 200})
+	failed := apply.Execute(ctx, map[string]any{})
+	if failed.IsError {
+		t.Fatalf("a failed batch is an answer, not a tool error: %s", failed.ForLLM)
+	}
+	// The failure is memorized and the pending batch is still there: the
+	// changes were proposed and never applied.
+	mem, _ := store.Load("telegram:6016")
+	if len(mem.PendingBatch) != 1 {
+		t.Fatalf("pending batch must survive the failure: %+v", mem.PendingBatch)
+	}
+
+	res := discard.Execute(ctx, map[string]any{})
+	if res.IsError {
+		t.Fatalf("discard: %s", res.ForLLM)
+	}
+	if fake.discardBody == nil || int(fake.discardBody["batch_id"].(float64)) != 7 {
+		t.Fatalf("discard must point at the failed batch: %v", fake.discardBody)
+	}
+	mem, _ = store.Load("telegram:6016")
+	if len(mem.PendingBatch) != 0 {
+		t.Fatalf("discard must empty the pending batch: %+v", mem.PendingBatch)
+	}
+	if mem.LastBatch == nil || mem.LastBatch.Status != "discarded" {
+		t.Fatalf("last batch must record the discard: %+v", mem.LastBatch)
+	}
+}
+
+// The discard tool answers on its own when there is nothing to discard: no
+// Odoo call, a clear error.
+func TestBatchDiscardWithoutBatch(t *testing.T) {
+	fake, client, store := newBatchTestServer(t)
+	tool := NewDevBatchDiscardTool(client, store)
+	setContext(tool)
+	before := fake.requests.Load()
+	res := tool.Execute(context.Background(), map[string]any{})
+	if !res.IsError || !strings.Contains(res.ForLLM, "no batch to discard") {
+		t.Fatalf("expected the no-batch error: %s", res.ForLLM)
+	}
+	if fake.requests.Load() != before {
+		t.Fatal("discard without a batch must not call Odoo")
+	}
+}
+
+// A discard is only meaningful on a batch that did not apply: the tool must
+// refuse when the session's last batch is already applied or rolled back,
+// because rolling that one back is the real exit.
+func TestBatchDiscardRefusesAppliedBatch(t *testing.T) {
+	fake, client, store := newBatchTestServer(t)
+	if err := store.SetLastBatch("telegram:6016", corememory.BatchRef{
+		BatchID: 7, Reference: "EVB-0007", Status: "applied",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewDevBatchDiscardTool(client, store)
+	setContext(tool)
+	before := fake.requests.Load()
+	res := tool.Execute(context.Background(), map[string]any{})
+	if !res.IsError || !strings.Contains(res.ForLLM, "applied") {
+		t.Fatalf("an applied batch must be rolled back, not discarded: %s", res.ForLLM)
+	}
+	if fake.requests.Load() != before {
+		t.Fatal("a refused discard must not call Odoo")
 	}
 }

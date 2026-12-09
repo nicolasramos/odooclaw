@@ -282,6 +282,61 @@ func (t *DevBatchRollbackTool) Execute(ctx context.Context, args map[string]any)
 	return devBatchJSON(result)
 }
 
+// DevBatchDiscardTool gives up on the session's failed batch: the ledger
+// marks it discarded and releases its changes, and the session empties its
+// pending batch so the model can propose again. This is the exit the failed
+// batch otherwise lacks: without it the changes stay tied to a batch the
+// ledger refuses to touch.
+type DevBatchDiscardTool struct{ devBatchToolBase }
+
+func NewDevBatchDiscardTool(client *DevClient, store *corememory.SessionMemoryStore) *DevBatchDiscardTool {
+	return &DevBatchDiscardTool{devBatchToolBase{client: client, store: store}}
+}
+
+func (t *DevBatchDiscardTool) Name() string { return "dev_batch_discard" }
+
+func (t *DevBatchDiscardTool) Description() string {
+	return "Give up on the batch this session last tried to apply: the ledger marks it discarded and releases its changes, and the session empties its pending batch so you can propose again. Only for batches that did not apply; an applied batch is rolled back, not discarded."
+}
+
+func (t *DevBatchDiscardTool) Parameters() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{}}
+}
+
+func (t *DevBatchDiscardTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+	key := t.sessionKey()
+	if key == "" {
+		return ErrorResult("session memory is not available")
+	}
+	mem, err := t.store.Load(key)
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	if mem == nil || mem.LastBatch == nil || mem.LastBatch.BatchID <= 0 {
+		return ErrorResult("this session has no batch to discard")
+	}
+	// An applied batch is not discarded: rolling it back is the real exit,
+	// and discarding would leave its artifacts in place.
+	if mem.LastBatch.Status == "applied" || mem.LastBatch.Status == "rolled_back" {
+		return ErrorResult(fmt.Sprintf(
+			"the last batch is %s: use dev_batch_rollback to revert it, not discard",
+			mem.LastBatch.Status,
+		))
+	}
+	result, err := t.client.Call(ctx, "/odooclaw_evolution/api/batch", map[string]any{
+		"action": "discard", "batch_id": mem.LastBatch.BatchID,
+	})
+	if err != nil {
+		return ErrorResult(err.Error())
+	}
+	status, _ := result["status"].(string)
+	_ = t.store.DiscardBatch(key, corememory.BatchRef{
+		BatchID: mem.LastBatch.BatchID, Reference: mem.LastBatch.Reference,
+		Status: status,
+	})
+	return devBatchJSON(result)
+}
+
 // DevForgetFailureTool clears a remembered registry failure so the module can
 // be tried again (the other way besides retry=true).
 type DevForgetFailureTool struct{ devBatchToolBase }
