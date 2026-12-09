@@ -326,3 +326,76 @@ func TestSkillStoreReopensExistingDatabase(t *testing.T) {
 		t.Fatalf("unexpected reopened skill: %+v", got)
 	}
 }
+
+// NRA-6015 fix 1: archiving must be reversible. Restore brings a retired skill
+// back and clears the archive stamp, so the skill returns to the index with the
+// record of why it was retired gone.
+func TestSkillStoreRestoreReversesArchive(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("retired-skill", "Retired", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := store.Archive("retired-skill", "Superseded"); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+
+	restored, err := store.Restore("retired-skill")
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if restored.Status != SkillStatusActive {
+		t.Fatalf("status = %q, want %q", restored.Status, SkillStatusActive)
+	}
+	if restored.ArchivedAt != 0 || restored.ArchiveReason != "" {
+		t.Fatalf("restore must clear the archive stamp, got at=%d reason=%q", restored.ArchivedAt, restored.ArchiveReason)
+	}
+
+	// The archive stamp is cleared in the database too, not only in the
+	// returned struct: a second reader must see the same.
+	got, err := store.Get("retired-skill")
+	if err != nil {
+		t.Fatalf("get after restore: %v", err)
+	}
+	if got.ArchivedAt != 0 || got.ArchiveReason != "" {
+		t.Fatalf("the stored skill still carries an archive stamp: %+v", got)
+	}
+
+	// The restored skill is back in the active index.
+	active, err := store.List(SkillStatusActive)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	found := false
+	for _, row := range active {
+		if row.Slug == "retired-skill" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a restored skill must be in the active index: %+v", active)
+	}
+}
+
+// Restoring a skill that is not archived is a no-op that reports the current
+// status, so the caller is never told a skill was restored when it was already
+// live.
+func TestSkillStoreRestoreIsIdempotentForNonArchived(t *testing.T) {
+	store, _ := newTestSkillStore(t)
+
+	if _, err := store.Create("live-skill", "Live", "description", "body", SkillStatusActive); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	restored, err := store.Restore("live-skill")
+	if err != nil {
+		t.Fatalf("restore a live skill: %v", err)
+	}
+	if restored.Status != SkillStatusActive {
+		t.Fatalf("status = %q, want %q", restored.Status, SkillStatusActive)
+	}
+
+	if _, err := store.Restore("missing-skill"); !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("expected ErrSkillNotFound, got %v", err)
+	}
+}

@@ -23,6 +23,7 @@ The self-improvement system is the second one. It follows the same logic as Herm
 | `skill_list` | none | Returns the active index only. |
 | `skill_rollback` | `slug`, `version` | Restores that body as a new version. History is append-only. |
 | `skill_archive` | `slug`, `reason` | Retires a skill without deleting anything. The reason is required and stored. |
+| `skill_restore` | `slug` | Brings an archived skill back to `active` and clears the archive stamp. The only way back from `skill_archive`. |
 | `session_close` | `subject`, `agreements`, `ids`, `procedure` | Writes the close record and proposes a skill when the procedure can be run again. |
 
 ## Prompt index
@@ -101,7 +102,7 @@ The outcome of step two is appended to the close record, including when nothing 
 Three rules are deliberate:
 
 - **Repeatability is a deterministic rule, not a model vote.** A procedure is repeatable when the close documents at least two ordered, non-empty steps. The model decides the content; the code decides whether that content is a procedure at all.
-- **A promotion never publishes.** New slugs are created as `proposed` regardless of `mode`. An existing slug is patched instead of duplicated, and the patch keeps the status the skill already had — closing a chat must not demote a live skill out of the index.
+- **A promotion never publishes.** New slugs are created as `proposed` regardless of `mode`. An existing slug that is out of the index (`proposed` or `archived`) is patched instead of duplicated, and the patch keeps the status the skill already had. An existing slug that is **live** (`active`) is left untouched — patching it would push unreviewed text into the prompt index — and the close reports that it skipped the slug.
 - **The slug comes from the subject.** It is folded the same way the store validates it (lowercase ASCII alphanumerics and dashes), so "Creación de una posición fiscal" and "Creacion de una posicion fiscal" land on one slug instead of two.
 
 Switch it off with `"promote_on_session_close": false` and a close records the summary and states that promotion was disabled.
@@ -114,7 +115,7 @@ A skill can carry months of corrections, so there is still no delete tool. `skil
 - the `skills/learned/<slug>/SKILL.md` mirror is left untouched;
 - only the status changes to `archived`, which takes the skill out of both the active and the proposed index.
 
-A reason is required and stored with the skill (`archived_reason`, `archived_at`), because an archive that does not say why is indistinguishable from a mistake. Reversing it is an ordinary `skill_patch`-style update back to `active` or `proposed` — no history is lost in either direction.
+A reason is required and stored with the skill (`archived_reason`, `archived_at`), because an archive that does not say why is indistinguishable from a mistake. Reversing it is `skill_restore`: it flips the skill back to `active`, clears the archive stamp and puts it in the index again — no history is lost in either direction. `skill_rollback` restores bodies, not the archive status, so it cannot undo an archive.
 
 Skills promoted from a session close and never published are the case this exists for: retire them with a reason instead of leaving `proposed` rows piling up.
 

@@ -608,6 +608,48 @@ func (s *SkillStore) Archive(slug, reason string) (*Skill, error) {
 	return current, nil
 }
 
+// Restore is the way back from an archive: it flips a retired skill to active
+// and clears the archive stamp, so the skill returns to the prompt index. It is
+// the exact inverse of Archive — a status change only, with no version bump and
+// no new snapshot, because the body never changed. Restoring a skill that is
+// not archived is a no-op that reports its current status.
+func (s *SkillStore) Restore(slug string) (*Skill, error) {
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
+
+	slug, err := ValidateSkillSlug(slug)
+	if err != nil {
+		return nil, err
+	}
+
+	current, err := s.Get(slug)
+	if err != nil {
+		return nil, err
+	}
+	if current.Status != SkillStatusArchived {
+		// Already live (or proposed): nothing to reverse.
+		return current, nil
+	}
+
+	db, err := s.openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`
+		UPDATE skills SET status = ?, archived_at = NULL, archived_reason = NULL WHERE slug = ?
+	`, SkillStatusActive, slug); err != nil {
+		return nil, fmt.Errorf("restore skill %q: %w", slug, err)
+	}
+
+	current.Status = SkillStatusActive
+	current.ArchivedAt = 0
+	current.ArchiveReason = ""
+	return current, nil
+}
+
 func (s *SkillStore) openDB() (*sql.DB, error) {
 	if s.initErr != nil {
 		return nil, s.initErr

@@ -86,7 +86,10 @@ func (f *fakeSkillStore) Get(slug string) (*memory.Skill, error) {
 	if !ok {
 		return nil, memory.ErrSkillNotFound
 	}
-	return skill, nil
+	// Return a copy: the real store scans each row into a fresh struct, so a
+	// caller's view of a skill must not change when the store mutates it.
+	copied := *skill
+	return &copied, nil
 }
 
 func (f *fakeSkillStore) List(status string) ([]memory.Skill, error) {
@@ -133,6 +136,21 @@ func (f *fakeSkillStore) Archive(slug, reason string) (*memory.Skill, error) {
 	f.archiveReason = reason
 	skill.Status = memory.SkillStatusArchived
 	skill.ArchiveReason = reason
+	skill.ArchivedAt = 1
+	return skill, nil
+}
+
+func (f *fakeSkillStore) Restore(slug string) (*memory.Skill, error) {
+	skill, ok := f.skills[slug]
+	if !ok {
+		return nil, memory.ErrSkillNotFound
+	}
+	if skill.Status != memory.SkillStatusArchived {
+		return skill, nil
+	}
+	skill.Status = memory.SkillStatusActive
+	skill.ArchivedAt = 0
+	skill.ArchiveReason = ""
 	return skill, nil
 }
 

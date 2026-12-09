@@ -30,6 +30,7 @@ type SkillStore interface {
 	Rollback(slug string, version int) (*memory.Skill, error)
 	TouchUsage(slug string) error
 	Archive(slug, reason string) (*memory.Skill, error)
+	Restore(slug string) (*memory.Skill, error)
 }
 
 // NormalizeSkillMode maps any value to auto or propose. Unknown values fall
