@@ -429,13 +429,18 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 							Content: response,
 						}
 						// NRA-6107 §4.5 / CRITICAL 1: for channels that own a
-						// per-turn stream (the app channel's SSE), deliver the
-						// response SYNCHRONOUSLY through the channel. PublishOutbound
-						// only enqueues; the worker that eventually sends runs in
-						// another goroutine, so the turn boundary fired right after
-						// the enqueue would close the stream before the delta lands.
+						// per-turn stream (the app channel's SSE, i.e. those
+						// implementing channels.TurnBoundary), deliver the response
+						// SYNCHRONOUSLY through the channel. PublishOutbound only
+						// enqueues; the worker that eventually sends runs in another
+						// goroutine, so the turn boundary fired right after the
+						// enqueue would close the stream before the delta lands.
 						// A synchronous Send puts the delta on the wire before the
-						// boundary. Other channels keep the async bus path.
+						// boundary. SendOutbound gates on TurnBoundary, so plain
+						// channels (telegram et al) keep the async bus path with its
+						// worker pipeline (preSend/rate-limit/split/retry) —
+						// bypassing that pipeline broke the placeholder flow
+						// (NRA-6184).
 						if !al.channelManager.SendOutbound(msg.Channel, outMsg) {
 							al.bus.PublishOutbound(ctx, outMsg)
 						}
