@@ -323,6 +323,29 @@ type ChannelsConfig struct {
 	WeComAIBot WeComAIBotConfig `json:"wecom_aibot"`
 	Pico       PicoConfig       `json:"pico"`
 	Odoo       OdooConfig       `json:"odoo"`
+	App        AppConfig        `json:"app"`
+}
+
+// AppConfig configures the mobile-client channel (NRA-6107): the HTTP
+// surface the OdooClaw app talks to. Off by default; the channel is only
+// mounted when it is enabled AND a token secret is configured AND a public
+// URL is known (default-deny, §6.1).
+type AppConfig struct {
+	Enabled bool `json:"enabled" env:"ODOOCLAW_CHANNELS_APP_ENABLED"`
+	// TokenSecret signs and verifies the stateless app tokens (HMAC-SHA256).
+	// Must be at least 32 bytes; the channel is not mounted otherwise.
+	TokenSecret string `json:"token_secret" env:"ODOOCLAW_CHANNELS_APP_TOKEN_SECRET"`
+	// PublicURL is the gateway's public URL (no trailing slash). It ties the
+	// token audience and is what the Odoo module hands to the app.
+	PublicURL string `json:"public_url" env:"ODOOCLAW_CHANNELS_APP_PUBLIC_URL"`
+	// AllowInsecureHTTP permits an http:// public URL. Only for local
+	// verification (.21); in production it must stay false.
+	AllowInsecureHTTP bool `json:"allow_insecure_http" env:"ODOOCLAW_CHANNELS_APP_ALLOW_INSECURE_HTTP"`
+	// TurnTimeoutSeconds bounds how long the SSE stream waits for the turn
+	// before emitting an error event (default 120).
+	TurnTimeoutSeconds int `json:"turn_timeout_seconds" env:"ODOOCLAW_CHANNELS_APP_TURN_TIMEOUT_SECONDS"`
+	// MaxJobsPerSession caps the scheduled jobs one session can own.
+	MaxJobsPerSession int `json:"max_jobs_per_session" env:"ODOOCLAW_CHANNELS_APP_MAX_JOBS_PER_SESSION"`
 }
 
 // GroupTriggerConfig controls when the bot responds in group chats.

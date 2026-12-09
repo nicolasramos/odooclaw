@@ -16,6 +16,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/agent"
 	"github.com/nicolasramos/odooclaw/pkg/bus"
 	"github.com/nicolasramos/odooclaw/pkg/channels"
+	"github.com/nicolasramos/odooclaw/pkg/channels/app"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/dingtalk"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/discord"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/feishu"
@@ -257,6 +258,16 @@ func gatewayCmd(debug bool) error {
 	agentLoop.SetChannelManager(channelManager)
 	agentLoop.SetMediaStore(mediaStore)
 
+	// Mount the mobile-client channel (NRA-6107) when configured. Default-deny:
+	// it is only registered when enabled AND a token secret is set AND a public
+	// URL is known; otherwise the reason is logged and nothing is mounted.
+	if err := mountAppChannel(channelManager, agentLoop, cronService, msgBus, cfg); err != nil {
+		logger.WarnCF("channels.app", "App channel not mounted", map[string]any{
+			"error": err.Error(),
+		})
+		fmt.Printf("⚠ App channel not mounted: %v\n", err)
+	}
+
 	enabledChannels := channelManager.GetEnabledChannels()
 	if len(enabledChannels) > 0 {
 		fmt.Printf("✓ Channels enabled: %s\n", enabledChannels)
@@ -383,4 +394,55 @@ func setupCronTool(
 	})
 
 	return cronService
+}
+
+// mountAppChannel builds the mobile-client channel (NRA-6107) and registers
+// it on the channel manager. It is default-deny: the channel is only mounted
+// when enabled AND a token secret of at least 32 bytes is set AND a public
+// URL is known. An http:// public URL is only accepted with
+// allow_insecure_http or a localhost host, and logs a WARN. Returns an
+// error (which the caller logs) when the channel must not be mounted.
+func mountAppChannel(
+	channelManager *channels.Manager,
+	agentLoop *agent.AgentLoop,
+	cronService *cron.CronService,
+	msgBus *bus.MessageBus,
+	cfg *config.Config,
+) error {
+	appCfg := cfg.Channels.App
+	if !appCfg.Enabled {
+		return nil // not enabled: nothing to do, not an error
+	}
+	if len(appCfg.TokenSecret) < 32 {
+		return fmt.Errorf("channels.app.enabled but token_secret is missing or shorter than 32 bytes")
+	}
+	publicURL := strings.TrimSuffix(strings.TrimSpace(appCfg.PublicURL), "/")
+	if publicURL == "" {
+		return fmt.Errorf("channels.app.enabled but public_url is empty")
+	}
+	if !strings.HasPrefix(publicURL, "https://") {
+		if !strings.HasPrefix(publicURL, "http://") {
+			return fmt.Errorf("channels.app.public_url must be an absolute http(s) URL")
+		}
+		rest := strings.TrimPrefix(publicURL, "http://")
+		host := strings.SplitN(rest, "/", 2)[0]
+		if host != "localhost" && host != "127.0.0.1" && !appCfg.AllowInsecureHTTP {
+			return fmt.Errorf("channels.app.public_url is http and not localhost; set allow_insecure_http to accept it")
+		}
+		if !strings.HasPrefix(publicURL, "https://") {
+			logger.WarnCF("channels.app", "App channel public_url is plain http", map[string]any{
+				"public_url": publicURL,
+			})
+		}
+	}
+
+	reader := agent.NewSessionReader(agentLoop)
+	odooURL := os.Getenv("ODOO_URL")
+	ch := app.New(appCfg, msgBus, reader, cronService, odooURL, cfg.Channels.Odoo.WebhookToken)
+	channelManager.RegisterChannel("app", ch)
+	logger.InfoCF("channels.app", "App channel mounted", map[string]any{
+		"path":       ch.WebhookPath(),
+		"public_url": publicURL,
+	})
+	return nil
 }

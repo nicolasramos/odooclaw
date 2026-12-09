@@ -878,6 +878,26 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 	m.channels[name] = channel
 }
 
+// TurnCompleted notifies the channel named `channelName` that the turn for
+// `chatID` finished (err == nil on success). Channels implementing the
+// optional TurnBoundary interface receive the call; the rest are skipped,
+// so no existing channel changes behaviour. A nil Manager is a no-op: the
+// agent loop calls this even when no channel manager is wired.
+func (m *Manager) TurnCompleted(channelName, chatID string, err error) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	ch, ok := m.channels[channelName]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if tb, ok := ch.(TurnBoundary); ok {
+		tb.TurnCompleted(chatID, err)
+	}
+}
+
 func (m *Manager) UnregisterChannel(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -408,6 +408,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					response = fmt.Sprintf("Error processing message: %v", err)
 				}
 
+				// NRA-6107 §4.5: tell the channel the turn is over, so the
+				// app channel can close its SSE stream with `done` (or
+				// `error` when the turn failed). Null-safe: no channel
+				// manager wired, or a channel that does not implement
+				// TurnBoundary, is a no-op.
+				al.channelManager.TurnCompleted(msg.Channel, msg.ChatID, err)
+
 				if response != "" {
 					// Check if the message tool already sent a response during this round.
 					// If so, skip publishing to avoid duplicate messages to the user.

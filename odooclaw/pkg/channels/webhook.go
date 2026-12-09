@@ -36,3 +36,12 @@ type HealthChecker interface {
 	HealthPath() string
 	HealthHandler(w http.ResponseWriter, r *http.Request)
 }
+
+// TurnBoundary is an optional interface for channels that need to know when
+// a turn finished, not only when an outbound message arrived. The app
+// channel (NRA-6107) uses it to close its SSE stream with `done` (or
+// `error` when the turn failed without emitting anything). Channels that
+// do not implement it are unaffected.
+type TurnBoundary interface {
+	TurnCompleted(chatID string, err error)
+}

@@ -30,6 +30,14 @@ type CronPayload struct {
 	Deliver bool   `json:"deliver"`
 	Channel string `json:"channel,omitempty"`
 	To      string `json:"to,omitempty"`
+	// Session binding (NRA-6107): a job created from the app carries the
+	// session it belongs to, so its turn runs under the owner's identity and
+	// lands in that session's transcription instead of a "cron" ghost
+	// session. omitempty keeps old jobs.json files loadable.
+	SessionID   string `json:"sessionId,omitempty"`
+	SessionUser string `json:"sessionUser,omitempty"`
+	SessionKey  string `json:"sessionKey,omitempty"`
+	Document    string `json:"document,omitempty"`
 }
 
 type CronJobState struct {
@@ -241,6 +249,13 @@ func (cs *CronService) executeJobByID(jobID string) {
 	if err := cs.saveStoreUnsafe(); err != nil {
 		log.Printf("[cron] failed to save store: %v", err)
 	}
+}
+
+// ComputeNextRun returns the next run time for a schedule, or nil when the
+// schedule is invalid (e.g. an unparseable cron expression). Exported so the
+// app channel can validate a user-supplied expr before creating a job (§5.8).
+func (cs *CronService) ComputeNextRun(schedule *CronSchedule, nowMS int64) *int64 {
+	return cs.computeNextRun(schedule, nowMS)
 }
 
 func (cs *CronService) computeNextRun(schedule *CronSchedule, nowMS int64) *int64 {

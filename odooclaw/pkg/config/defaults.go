@@ -168,6 +168,14 @@ func DefaultConfig() *Config {
 				AllowFrom:          FlexibleStringSlice{},
 				AllowGroupMentions: false,
 			},
+			App: AppConfig{
+				Enabled:            false,
+				TokenSecret:        "",
+				PublicURL:          "",
+				AllowInsecureHTTP:  false,
+				TurnTimeoutSeconds: 120,
+				MaxJobsPerSession:  50,
+			},
 		},
 		Providers: ProvidersConfig{
 			OpenAI: OpenAIProviderConfig{WebSearch: true},
