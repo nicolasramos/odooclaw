@@ -1,19 +1,19 @@
 <div align="center">
   <img src="odooclaw/assets/logo_openclaw.png" alt="OdooClaw" width="600">
 
-  <h1>OdooClaw 1.2: business verbs, deterministic dev tools, resilient pipeline</h1>
+  <h1>OdooClaw 1.2: business verbs, self-improving skills, deterministic dev tools, resilient pipeline</h1>
 
-  <h3>100% Local AI for Odoo · Own Trained Models · No Subscriptions · Data Sovereignty</h3>
+  <h3>100% Local AI for Odoo · LFM3 Family + Own Trained Models · No Subscriptions · Data Sovereignty</h3>
 
   <p>
-    <img src="https://img.shields.io/badge/release-v1.1.0-brightgreen" alt="Release v1.1.0">
-    <img src="https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go">
-    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
+    <img src="https://img.shields.io/badge/release-v1.2.4-brightgreen" alt="Release v1.2.4">
+    <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go">
+    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018%20%7C%2019-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
     <br>
     <a href="https://github.com/nicolasramos/odooclaw"><img src="https://img.shields.io/badge/GitHub-Repository-black?style=flat&logo=github&logoColor=white" alt="GitHub"></a>
     <a href="https://huggingface.co/nicolasramos"><img src="https://img.shields.io/badge/HuggingFace-Models-FFD21E?style=flat&logo=huggingface&logoColor=black" alt="HuggingFace Models"></a>
-    <a href="https://github.com/nicolasramos/odooclaw/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-Notes-blue?style=flat" alt="Release Notes"></a>
+    <a href="https://github.com/nicolasramos/odooclaw/releases/tag/v1.2.4"><img src="https://img.shields.io/badge/Release-Notes-blue?style=flat" alt="Release Notes"></a>
   </p>
 
 </div>
@@ -22,38 +22,56 @@
 
 ## 🚀 Next Generation: your own AI, on your own hardware
 
-**OdooClaw 1.2 ships with its own trained models — and remains fully model-agnostic.**
+**OdooClaw 1.2 ships with its own trained models, recommends the LFM3 family for local deployments, and remains fully model-agnostic.**
 
 You can run OdooClaw with:
-- **Our models** (OdooClaw Light 1.2B + Vision, published on HuggingFace) — 100% local, open source (MIT), free forever
-- **Your own models** — any OpenAI-compatible endpoint: local (llama.cpp, oMLX/MLX, Ollama, vLLM) or cloud (OpenAI, Anthropic, DeepSeek, Gemini, Groq, OpenRouter, Moonshot, Qwen, NVIDIA, Zhipu)
+- **LFM3 (recommended base family)**: LFM3-1.7B for chat and native tool calling, LFM3-Omni-2B for multimodal work (text, image, audio), LFM3-VL-2B for vision, LFM3-Audio-2B for speech. 100% local via oMLX (Apple Silicon) or llama.cpp (Linux)
+- **Our fine-tunes** (OdooClaw Light 1.2B, Medium 2.6B and Vision, published on HuggingFace): open weights (Apache-2.0 / MIT), free forever, fetched by the one-shot installer
+- **Your own models**: any OpenAI-compatible endpoint: local (llama.cpp, oMLX/MLX, Ollama, vLLM) or cloud (OpenAI, Anthropic, DeepSeek, Gemini, Groq, OpenRouter, Moonshot, Qwen, NVIDIA, Zhipu)
 
 > **Your ERP. Your data. Your hardware. No subscriptions. No cloud.**
-> Bring your own model, or use ours — the gateway treats both exactly the same.
+> Bring your own model, or use ours: the gateway treats both exactly the same.
+
+### 🧠 Recommended base family: LFM3 (Liquid AI)
+
+The gateway is model-agnostic, but for local deployments we recommend the **LFM3 family**: native tool calling, multimodal variants and a format for every runtime (GGUF for llama.cpp, MLX for oMLX on Apple Silicon, ONNX).
+
+| Model | Role | Formats |
+|---|---|---|
+| **[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B)** | Chat + native tool calling (the agent brain) | GGUF · MLX · ONNX |
+| **[LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B)** | Multimodal any-to-any: text + image + audio. Powers the reference gateway setup for attachments (invoices, voice notes) | GGUF · MLX |
+| **[LFM3-VL-2B](https://huggingface.co/LiquidAI/LFM3-VL-2B)** | Vision: document and invoice understanding | GGUF · MLX · ONNX |
+| **[LFM3-Audio-2B](https://huggingface.co/LiquidAI/LFM3-Audio-2B)** | Speech: audio in, text out | ONNX · MLX |
+
+- Measured on Apple Silicon (oMLX, MLX 4-bit, Mac Mini M4): LFM3-1.7B decodes at **91.5 tok/s** with native tool calls (205 tok/s prefill).
+- oMLX note: LFM3 reasons by default and can answer with empty content on short prompts. For latency-sensitive chat, send `chat_template_kwargs: {"enable_thinking": false}`.
+- LFM3 models are published by Liquid AI under the **LFM 1.0 license**.
 
 ### 🧠 Our trained models (published on HuggingFace)
 
 | Model | Format | What it does |
 |---|---|---|
-| **[OdooClaw Light 1.2B](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft)** | GGUF (llama.cpp) + Ollama | Conversational agent fine-tuned on **26,968 real business examples**: greetings, real conversation, record creation, destructive-operation refusal. **95% real-conversation accuracy, 600/600 record creations** with full schemas. |
-| **[OdooClaw Light 1.2B (MLX)](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft-mlx)** | MLX (Apple Silicon) | Same model, native MLX runtime for Mac — never llama.cpp on Apple. |
-| **[OdooClaw Vision](https://huggingface.co/nicolasramos/odooclaw-vision)** | GGUF + mmproj | Invoice/document extraction straight from PDF, no cloud. **794/800 fields correct** in benchmark. |
-| **[OdooClaw Vision (MLX)](https://huggingface.co/nicolasramos/odooclaw-vision-mlx)** | MLX (Apple Silicon) | Same vision model, native MLX. |
+| **[OdooClaw Light 1.2B](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft)** | GGUF (llama.cpp) + MLX + Ollama | The fastest member, for hardware-constrained deployments (mini-PCs, low-end VPS, small Macs). Fine-tuned LFM2.5-1.2B-Instruct that **survives real multi-turn conversations**: **96.2% on the 990-case conversation battery**, 42.4% business / 41.1% invoices (v18, 1000-case batteries). 628MB in 4-bit. |
+| **[OdooClaw Medium 2.6B](https://huggingface.co/nicolasramos/odooclaw-medium-2.6b-ft)** | GGUF + MLX + Ollama | Higher accuracy on business/finance: **94.2% conversation / 99.5% creation** (1000-case batteries). 2-4x slower and twice the memory of Light. |
+| **[OdooClaw Vision](https://huggingface.co/nicolasramos/odooclaw-vision)** | GGUF + mmproj + MLX | Invoice/document extraction straight from PDF, no cloud. **794/800 fields correct** in benchmark. |
 
-**Benchmarks (real hardware):** VPS 1 vCPU 20 tok/s · N100 72 · Mac Mini M1 146 · Strix Halo 221 · RTX 5070 Ti 620 · M1 Ultra **643 tok/s**. Less than 1GB of models.
+MLX mirrors for Apple Silicon: [Light](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft-mlx) · [Medium](https://huggingface.co/nicolasramos/odooclaw-medium-2.6b-ft-mlx) · [Vision](https://huggingface.co/nicolasramos/odooclaw-vision-mlx). On Mac, always MLX, never llama.cpp.
+
+**Benchmarks (real hardware, OdooClaw Light 1.2B):** VPS 1 vCPU 20 tok/s · N100 72 · Mac Mini M1 146 · Strix Halo 221 · RTX 5070 Ti 620 · M1 Ultra **643 tok/s**. Less than 1GB of models.
 
 ### 📦 One-shot local install
 
 ```bash
 # Linux (llama.cpp + n-gram speculative decoding, +49% tok/s)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.4/odooclaw/scripts/setup-local.sh | bash
 
 # Apple Silicon (oMLX/MLX, never llama.cpp on Mac)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.2/odooclaw/scripts/setup-local.sh | bash
+curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.4/odooclaw/scripts/setup-local.sh | bash
 ```
 
-The installer builds the runtime, downloads the models from HuggingFace and writes the
-gateway config pointing to **your hardware** (`127.0.0.1:8082` chat / `:8093` vision).
+The installer builds the runtime, downloads the canonical fine-tunes from HuggingFace
+(Light 1.2B + Vision) and writes the gateway config pointing to **your hardware**
+(`127.0.0.1:8082` chat / `:8093` vision).
 Zero API keys. Or deploy the full stack with the [Doodba template v18.0.0](https://github.com/nicolasramos/odooclaw-doodba)
 (local AI runtime option included).
 
@@ -70,17 +88,26 @@ Just point the gateway at your endpoint (see [Providers & Model Configuration](#
 
 ```json
 {
-  "agents": { "defaults": { "provider": "openai", "model": "gpt-4o-mini" } },
-  "providers": { "openai": { "api_base": "https://api.openai.com/v1", "api_key": "${OPENAI_API_KEY}" } }
+  "agents": { "defaults": { "model_name": "gpt-4o-mini" } },
+  "model_list": [
+    {
+      "model_name": "gpt-4o-mini",
+      "model": "openai/gpt-4o-mini",
+      "api_base": "https://api.openai.com/v1",
+      "api_key": "${OPENAI_API_KEY}"
+    }
+  ]
 }
 ```
 
-Our models are the **recommended defaults** (trained on Odoo business conversations,
-95% accuracy, 600/600 creations, 794/800 vision) — but they are never a requirement.
+For local deployments we recommend the **LFM3 family** (above). Our fine-tunes
+(96.2% conversation, 99.5% creation, 794/800 vision) are the lightweight defaults
+the installer fetches. None of them is ever a requirement: any OpenAI-compatible
+endpoint works.
 
 ### 🧪 Tested before release
 
-- **49/49 Go packages green** · **93/93 Odoo module tests** (Odoo 18) · **E2E 8/8** against a real stack
+- **`go test ./...` green** (51 packages) · Odoo module CI green on branches 16.0/17.0/18.0/19.0 · cross-repo contract probe (`cmd/e2e-dispatch`) against a live Odoo 18 schema
 - CI gate on every branch/PR (GitHub Actions)
 - History clean: no secrets, no build artifacts, no junk
 
@@ -97,7 +124,13 @@ Our models are the **recommended defaults** (trained on Odoo business conversati
 - 📚 **Knowledge Base + Tool Retrieval (NRA-515, wired in NRA-3845)**: Persistent SQLite FTS5 KB (`<workspace>/knowledge/kb.sqlite`) with Odoo domain knowledge + retrieval engine that injects only the top 3-5 compact tool schemas (~245 tokens vs ~3,800 full) instead of all 100+. Fed by dropped markdown (`<workspace>/knowledge/**/*.md`, NFC-normalized, incremental), the `knowledge_add` core tool, and the `odooclaw knowledge add|index|search|list` CLI.
 - 🏭 **Reproducible Dataset Pipeline (NRA-512)**: repo → parser → metadata → JSONL generator + validator + orchestrator; change a tool → regenerate the dataset.
 - 🧾 **4-Layer Model-Agnostic OCR Pipeline**: vision → fiscal → header → validation with any OpenAI-compatible model (default: GLM-OCR + LFM2.5). Validated 15/31 real invoices; failures go to declared review, never invented.
-- 🧾 **Dynamic Billing Rules (account_dynamic_rules)**: our module amplified with `tax_ids` + `fiscal_position_id` (PR #9 merged in odoo-addons): the tax and fiscal position are decided by Odoo from the OCR invoice JSON — **zero hardcoded taxes**, purely configurable mechanism, backported for Odoo 16/17/18.
+- 🧾 **Dynamic Billing Rules (account_dynamic_rules)**: our module amplified with `tax_ids` + `fiscal_position_id` (PR #9 merged in odoo-addons): the tax and fiscal position are decided by Odoo from the OCR invoice JSON, **zero hardcoded taxes**, purely configurable mechanism, backported for Odoo 16.0/17.0/18.0/19.0.
+- 🧬 **Self-Improving Skills (v1.2.3+)**: the agent turns what it learned into procedures: `skill_write`, `skill_patch`, `skill_view`, `skill_list`, `skill_rollback` over a versioned SQLite store (`workspace/memory/skills.sqlite`), with a readable mirror in `workspace/skills/learned/`, a one-line index in the prompt and `auto`/`propose` modes. `session_close` can promote a repeatable procedure to a proposed skill; `skill_archive` retires without deleting. See [SELF_IMPROVEMENT.md](odooclaw/docs/SELF_IMPROVEMENT.md).
+- 🏗️ **Deterministic Dev Tools (OdooClaw Evolution)**: `dev_view`, `dev_add_field_to_view`, `dev_set_view_field_visibility`, `dev_report`, `dev_automation`, `dev_acl` and `dev_import` build views, QWeb reports, automations, ACLs and CSV imports as generated modules, applied through the `odooclaw_evolution` Odoo module with a ledger-verified apply/rollback.
+- 🎯 **Per-Turn Tool Selection**: every message gets a dynamic shortlist (12 tools by default plus a fixed core) scored against the request, with `find_tools` over the full catalog (`tools.selection.mode`).
+- 💼 **Business Verbs in `odoo-mcp`**: `odoo_update_by`, `odoo_create_sale_order`, `odoo_create_record`, `odoo_run_action` and `odoo_set_line_quantity` for high-precision writes.
+- 📎 **Document Intake**: attachments on Odoo records become vendor bills, contact suggestions or employee expenses, with OCR, classification and validation before anything is written.
+- 🔌 **Standalone MCP Server**: [odooclaw-mcp](https://github.com/nicolasramos/odooclaw-mcp) (PyPI: `odooclaw-mcp`) exposes Odoo 18 tools over stdio for any MCP client; the `odooclaw_mcp` Odoo module ships in `odoo-addons` on 16.0/17.0/18.0/19.0.
 - 🛠️ **ToolGuard**: tool-call validation wrapper — schema validation + destructive-operation gating, dynamic allowlist from `ir.model` + denied models + escape hatch.
 - 💾 **One-Shot Local Installer**: `scripts/setup-local.sh` — llama.cpp (Linux) / oMLX (Apple) + HuggingFace model download + gateway config. Apple Silicon always uses MLX.
 - ⚡ **n-gram Speculative Decoding**: `--spec-ngram-mod-n-max 16` — benchmarked +49% tok/s on Linux (NRA-541).
@@ -191,26 +224,31 @@ See [Voice Features Documentation](odooclaw/docs/VOICE_FEATURES.md) for detailed
 ## 📦 Odoo Modules (`mail_bot_odooclaw` + `account_dynamic_rules`)
 
 Both modules live in the dedicated repository: [`github.com/nicolasramos/odoo-addons`](https://github.com/nicolasramos/odoo-addons)  
-Each Odoo version lives on its own branch: [`16`](https://github.com/nicolasramos/odoo-addons/tree/16), [`17`](https://github.com/nicolasramos/odoo-addons/tree/17), [`18`](https://github.com/nicolasramos/odoo-addons/tree/18).
+Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0), [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0), [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0), [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0).
 
 ### `mail_bot_odooclaw` — OdooClaw chat integration
 
 | Version | Repository path | Channel Model |
 |---------|-----------------|---------------|
-| **Odoo 18** | `odoo-addons` branch [`18`](https://github.com/nicolasramos/odoo-addons/tree/18/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
-| **Odoo 17** | `odoo-addons` branch [`17`](https://github.com/nicolasramos/odoo-addons/tree/17/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
-| **Odoo 16** | `odoo-addons` branch [`16`](https://github.com/nicolasramos/odoo-addons/tree/16/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
+| **Odoo 19** | `odoo-addons` branch [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
+| **Odoo 18** | `odoo-addons` branch [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
+| **Odoo 17** | `odoo-addons` branch [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
+| **Odoo 16** | `odoo-addons` branch [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
 
-> **Note**: Odoo 18 renamed `mail.channel` to `discuss.channel` and changed the member relationship structure. Each version's module handles these differences automatically.
+> **Note**: Odoo 18 renamed `mail.channel` to `discuss.channel` and changed the member relationship structure; Odoo 19 keeps `discuss.channel`. Each version's module handles these differences automatically.
 
 ### `account_dynamic_rules` — dynamic billing rules (Next Generation)
 
-The billing module that powers the **Next Generation OCR flow** (Odoo 16/17/18):
+The billing module that powers the **Next Generation OCR flow** (Odoo 16.0/17.0/18.0/19.0):
 
-- **Amplified with `tax_ids` + `fiscal_position_id`** ([PR #9](https://github.com/nicolasramos/odoo-addons/pull/9), merged on branch `18`)
-- The tax and **fiscal position are decided by Odoo from the OCR invoice JSON** — **zero hardcoded taxes**, purely configurable mechanism
-- Backported for Odoo 16/17/18 — same behavior on every version
-- Lives at `odoo-addons` branch [`18`](https://github.com/nicolasramos/odoo-addons/tree/18/account_dynamic_rules) → `account_dynamic_rules/`
+- **Amplified with `tax_ids` + `fiscal_position_id`** ([PR #9](https://github.com/nicolasramos/odoo-addons/pull/9), merged on branch `18.0`)
+- The tax and **fiscal position are decided by Odoo from the OCR invoice JSON**, **zero hardcoded taxes**, purely configurable mechanism
+- Backported for Odoo 16.0/17.0/18.0/19.0, same behavior on every version
+- Lives at `odoo-addons` branch [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0/account_dynamic_rules) → `account_dynamic_rules/`
+
+### `odooclaw_evolution` + `odooclaw_mcp`
+
+The gateway's dev tools (`dev_view`, `dev_report`, `dev_automation`, `dev_acl`, `dev_import`) apply generated modules through **`odooclaw_evolution`**, which keeps an apply/rollback ledger. **`odooclaw_mcp`** is the Odoo-side MCP support module (a dependency of `mail_bot_odooclaw` from 19.0 on). Both ship in `odoo-addons` on branches 16.0/17.0/18.0/19.0.
 
 ### Proactive assistance (`mail_bot_odooclaw_*`)
 
@@ -433,7 +471,7 @@ wrong is not a test.
 
 1. Spin up your Odoo environment (for instance, using Doodba).
 2. Get the `mail_bot_odooclaw` module:
-   - Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16`, `17`, or `18`) and add it to your addons path.
+   - Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16.0`, `17.0`, `18.0` or `19.0`) and add it to your addons path.
 3. Enable **Developer Mode** in Odoo (Settings -> Activate the developer mode).
 4. Go to **Apps**, click on "Update Apps List".
 5. Search for `OdooClaw` and install the **OdooClaw AI Bot** module.
@@ -532,11 +570,13 @@ For complete Doodba setup guides:
 
 ## 🔗 Related Projects
 
-- 🦐 **[OdooClaw](https://github.com/nicolasramos/odooclaw)** — this repository (AI gateway + agent)
-- 📦 **[OdooClaw Doodba Template](https://github.com/nicolasramos/odooclaw-doodba)** — stable deployment (v18.0.0) with **Local AI runtime option**
-- 🧩 **[Odoo Addons](https://github.com/nicolasramos/odoo-addons)** — `mail_bot_odooclaw` (Odoo module) + `account_dynamic_rules` (dynamic billing rules, Odoo 16/17/18)
-- 🤗 **[HuggingFace Models](https://huggingface.co/nicolasramos)** — OdooClaw Light 1.2B (GGUF/MLX/Ollama) + OdooClaw Vision (GGUF/MLX)
-- 🌐 **[nramos.dev](https://nramos.dev)** — project blog and documentation
+- 🦐 **[OdooClaw](https://github.com/nicolasramos/odooclaw)**: this repository (AI gateway + agent)
+- 📱 **[OdooClaw App](https://github.com/nicolasramos/odooclaw-app)**: Flutter mobile client (chat, artifacts, jobs, embedded Odoo)
+- 🔌 **[OdooClaw MCP](https://github.com/nicolasramos/odooclaw-mcp)**: standalone MCP server for Odoo 18 over stdio (PyPI: `odooclaw-mcp`)
+- 📦 **[OdooClaw Doodba Template](https://github.com/nicolasramos/odooclaw-doodba)**: stable deployment (v18.0.0) with **Local AI runtime option**
+- 🧩 **[Odoo Addons](https://github.com/nicolasramos/odoo-addons)**: `mail_bot_odooclaw` + area modules, `account_dynamic_rules`, `odooclaw_evolution`, `odooclaw_mcp` (Odoo 16.0/17.0/18.0/19.0)
+- 🤗 **[HuggingFace Models](https://huggingface.co/nicolasramos)**: OdooClaw Light 1.2B (GGUF/MLX/Ollama) + Medium 2.6B (GGUF/MLX/Ollama) + OdooClaw Vision (GGUF/MLX)
+- 🌐 **[odooclaw.dev](https://odooclaw.dev)**: project website · **[nramos.dev](https://nramos.dev)**: blog and documentation
 
 ### Odoo Privacy Modes (Recommended)
 
@@ -681,8 +721,8 @@ OdooClaw uses a **model-centric** configuration approach (`model_list` in `confi
 
 This allows incredible flexibility for your ERP, such as using lightweight local models for easy queries to save costs, and falling back to massive models for complex data analysis.
 
-**All Supported Vendors Prefix:**
-`openai/`, `anthropic/`, `zhipu/`, `deepseek/`, `gemini/`, `groq/`, `moonshot/`, `qwen/`, `nvidia/`, `ollama/` (Local), `openrouter/`, `vllm/` (Local).
+**All Supported Protocol Prefixes** (the `model` field is `protocol/model-id`):
+`openai/` (default), `anthropic/`, `litellm/`, `openrouter/`, `groq/`, `zhipu/`, `gemini/`, `nvidia/`, `ollama/` (Local), `moonshot/`, `shengsuanyun/`, `deepseek/`, `cerebras/`, `volcengine/`, `qwen/`, `vllm/` (Local), `mistral/`. CLI-protocol providers: `claude-cli/`, `codex-cli/`, `github-copilot/`, `antigravity/`.
 
 #### Example: Local Ollama Model
 If you want to use a 100% free and local model hosted on your server alongside Odoo, you can easily point OdooClaw to it:
@@ -698,7 +738,7 @@ If you want to use a 100% free and local model hosted on your server alongside O
   ],
   "agents": {
     "defaults": {
-      "model": "llama3.1"
+      "model_name": "llama3.1"
     }
   }
 }
@@ -821,7 +861,7 @@ Furthermore, OdooClaw can integrate with **Telegram, Discord, Slack, WhatsApp an
 
 OdooClaw shares the ultra-lightweight architectural principles of its predecessor PicoClaw, but extends them significantly for the ERP ecosystem:
 
-- **Core Engine**: Written in Go (1.21+), compiling to a single standalone binary.
+- **Core Engine**: Written in Go (1.25+), compiling to a single standalone binary.
 - **Event Bus**: An internal `bus` package decouples the Odoo webhooks from the LLM execution, allowing true asynchronous background processing.
 - **Routing & Memory**: Channels route conversations seamlessly. Each user/thread gets isolated context to avoid data contamination between different Odoo records. Memory uses a HOT operational layer plus a scoped COLD historical layer with temporal facts and explainability tools.
 - **Skills Framework (MCP)**: Native support for the *Model Context Protocol*, allowing you to plug any external Python/Node script securely.
@@ -840,11 +880,14 @@ Guides for running and extending OdooClaw locally:
 - **[Operations](odooclaw/docs/OPERATIONS.md)** — start, stop, systemd, Docker, health endpoints, safe update and backup.
 - **[Memory System](odooclaw/docs/MEMORY.md)** — layered memory: HOT/COLD (SQLite), structured session memory (NRA-511), long-term profile, memory tools.
 - **[Knowledge Base & Tool Retrieval](odooclaw/docs/KNOWLEDGE_RETRIEVAL.md)** — KB + retrieval engine (NRA-515): top-3-5 compact tool schemas, synonym rewriter, Odoo domain knowledge.
-- **[Models](odooclaw/docs/MODELS.md)** — canonical models, how to change/swap models, HF publishing convention (GGUF + MLX + Ollama), acceleration.
+- **[Models](odooclaw/docs/MODELS.md)**: canonical models, LFM3 recommendation, how to change/swap models, HF publishing convention (GGUF + MLX + Ollama), acceleration.
 - **[ToolGuard](odooclaw/docs/toolguard.md)** — tool-call validation wrapper: schema checks + destructive-operation gating.
 - **[Dataset Pipeline](scripts/dataset_pipeline/README.md)** — reproducible training dataset generation (NRA-512).
 - **[OCR Invoice Pipeline](odooclaw/workspace/skills/ocr-invoice/README.md)** — 4-layer model-agnostic invoice extraction (vision → fiscal → header → validation).
-- **[Changelog](odooclaw/docs/CHANGELOG.md)** — release history (Unreleased covers NRA-511/512/513/515/540/541/542).
+- **[Self-Improving Skills](odooclaw/docs/SELF_IMPROVEMENT.md)**: skill_write/skill_patch/skill_rollback, versioned `skills.sqlite`, learned mirror, auto/propose modes.
+- **[LFM Tool Calling](odooclaw/docs/LFM_TOOL_CALLING.md)**: native tool-calling contract for LFM2.5 models and the JSON wrapper fallback.
+- **[Official Update Script](odooclaw/docs/ODOOCLAW_OFFICIAL_UPDATE.md)**: safe updater for repository-managed deployments.
+- **[Changelog](odooclaw/docs/CHANGELOG.md)**: release history up to v1.2.4 (Unreleased covers session-close skill promotion and `skill_archive`).
 
 ---
 
