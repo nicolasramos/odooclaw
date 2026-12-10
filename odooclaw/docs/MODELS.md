@@ -9,7 +9,20 @@ in any model you want by changing the config.
 | Model | Purpose | GGUF (Linux) | MLX (Apple) |
 |---|---|---|---|
 | `odooclaw-light-1.2b-ft` | Chat + tool calling (LFM2.5-1.2B fine-tuned) | [repo](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft) `Q4_K_M` | [repo -mlx](https://huggingface.co/nicolasramos/odooclaw-light-1.2b-ft-mlx) |
+| `odooclaw-medium-2.6b-ft` | Chat + tool calling, higher business/finance accuracy (LFM2.5-2.6B fine-tuned) | [repo](https://huggingface.co/nicolasramos/odooclaw-medium-2.6b-ft) `Q4_K_M` | [repo -mlx](https://huggingface.co/nicolasramos/odooclaw-medium-2.6b-ft-mlx) |
 | `odooclaw-vision` | Vision / invoice OCR (GLM-OCR) | [repo](https://huggingface.co/nicolasramos/odooclaw-vision) `Q5_K_M` + `mmproj` | [repo -mlx](https://huggingface.co/nicolasramos/odooclaw-vision-mlx) |
+
+### Recommended base family: LFM3
+
+For new local deployments we recommend the **LFM3 family** from Liquid AI as the
+base: `LFM3-1.7B` (chat + native tool calling), `LFM3-Omni-2B` (multimodal: text,
+image, audio), `LFM3-VL-2B` (vision) and `LFM3-Audio-2B` (speech). Published in
+GGUF, MLX and ONNX under the LFM 1.0 license. The canonical fine-tunes above are
+currently trained on LFM2.5 / GLM-OCR bases; you can point `model_list` at any
+LFM3 served over an OpenAI-compatible endpoint (oMLX, llama.cpp) the same way.
+
+On oMLX, LFM3 reasons by default and can return empty content on short prompts;
+send `chat_template_kwargs: {"enable_thinking": false}` for latency-sensitive chat.
 
 ### Publishing convention
 
