@@ -97,6 +97,86 @@ func TestTouchSessionRegistry_NilRegistry(t *testing.T) {
 	touchSessionRegistry(agent, processOptions{SenderID: "u", Channel: "telegram", UserMessage: "x"})
 }
 
+// The channel that knows the document declares it: Metadata["document"]
+// wins over the regex on the message text (NRA-6107 §4.4). Without this,
+// an app turn "prepara el presupuesto" over a session opened from chatter
+// (which carried the document) would extract "" and fork a second session.
+func TestTouchSessionRegistry_PrefersMetadataDocument(t *testing.T) {
+	reg, err := session.OpenRegistry(filepath.Join(t.TempDir(), "sessions.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenRegistry: %v", err)
+	}
+	defer reg.Close()
+	agent := &AgentInstance{Workspace: "ws-test", Registry: reg}
+
+	// The chatter turn declared the document through metadata.
+	opts := processOptions{
+		SessionKey:  "agent:main:odoo:7_42",
+		Channel:     "odoo",
+		SenderID:    "user-1",
+		UserMessage: "confirma el pedido",
+		Metadata:    map[string]string{"document": "sale.order/7"},
+	}
+	touchSessionRegistry(agent, opts)
+
+	list, err := reg.List("user-1", "ws-test")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("expected one session, got %d (err %v)", len(list), err)
+	}
+	if list[0].Document != "sale.order/7" {
+		t.Fatalf("document not taken from metadata: %+v", list[0])
+	}
+	firstID := list[0].ID
+
+	// An app turn without any model/id reference in the text, but the same
+	// document declared in metadata, must resume the SAME record.
+	opts2 := processOptions{
+		SessionKey:  "agent:main:app:" + firstID,
+		Channel:     "app",
+		SenderID:    "user-1",
+		UserMessage: "prepara el presupuesto",
+		Metadata:    map[string]string{"document": "sale.order/7"},
+	}
+	touchSessionRegistry(agent, opts2)
+
+	list2, err := reg.List("user-1", "ws-test")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list2) != 1 {
+		t.Fatalf("app turn forked the session: %d records", len(list2))
+	}
+	if list2[0].ID != firstID {
+		t.Fatalf("app turn must resume the same session: %q != %q", list2[0].ID, firstID)
+	}
+}
+
+// When metadata carries no document, the regex on the text is the fallback
+// (existing behaviour preserved).
+func TestTouchSessionRegistry_FallsBackToRegex(t *testing.T) {
+	reg, err := session.OpenRegistry(filepath.Join(t.TempDir(), "sessions.sqlite"))
+	if err != nil {
+		t.Fatalf("OpenRegistry: %v", err)
+	}
+	defer reg.Close()
+	agent := &AgentInstance{Workspace: "ws-test", Registry: reg}
+
+	touchSessionRegistry(agent, processOptions{
+		SessionKey:  "agent:main:app:abc",
+		Channel:     "app",
+		SenderID:    "user-1",
+		UserMessage: "crea un cliente res.partner/42",
+	})
+
+	list, err := reg.List("user-1", "ws-test")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("expected one session, got %d (err %v)", len(list), err)
+	}
+	if list[0].Document != "res.partner/42" {
+		t.Fatalf("regex fallback broken: %+v", list[0])
+	}
+}
+
 // summarizeSession must preserve the structured state of the dropped turns
 // on the registry record before truncating the history (NRA-6014 criterion 3
 // wired into the real trim path, not a dead helper).
@@ -109,13 +189,13 @@ func TestSummarizeSession_PreservesStructuredState(t *testing.T) {
 
 	sessionsDir := t.TempDir()
 	agent := &AgentInstance{
-		ID:             "main",
-		Model:          "mock-model",
-		Workspace:      "ws-test",
-		Registry:       reg,
-		Sessions:       session.NewSessionManager(sessionsDir),
-		Provider:       &simpleMockProvider{response: "resumen"},
-		ContextWindow:  100000,
+		ID:            "main",
+		Model:         "mock-model",
+		Workspace:     "ws-test",
+		Registry:      reg,
+		Sessions:      session.NewSessionManager(sessionsDir),
+		Provider:      &simpleMockProvider{response: "resumen"},
+		ContextWindow: 100000,
 	}
 
 	const key = "agent:main:telegram:555"
