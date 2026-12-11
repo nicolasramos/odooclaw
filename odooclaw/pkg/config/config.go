@@ -346,7 +346,24 @@ type AppConfig struct {
 	TurnTimeoutSeconds int `json:"turn_timeout_seconds" env:"ODOOCLAW_CHANNELS_APP_TURN_TIMEOUT_SECONDS"`
 	// MaxJobsPerSession caps the scheduled jobs one session can own.
 	MaxJobsPerSession int `json:"max_jobs_per_session" env:"ODOOCLAW_CHANNELS_APP_MAX_JOBS_PER_SESSION"`
+	// RateLimitPerMinute caps the requests one token subject may make per
+	// minute on the /app/ surface (NRA-6107 security triage). Unset (<= 0)
+	// falls back to DefaultRateLimitPerMinute. Exceeding it answers
+	// 429 rate_limited.
+	RateLimitPerMinute int `json:"rate_limit_per_minute" env:"ODOOCLAW_CHANNELS_APP_RATE_LIMIT_PER_MINUTE"`
 }
+
+// DefaultMaxJobsPerSession is the safe default job cap for the mobile
+// channel (NRA-6107 security triage, Heridia 2026-12-10): a mobile client
+// does not need 50 recurring turns — every firing is a model call paid on
+// the client's bill. 5 is the default; a client with a real case raises it
+// via max_jobs_per_session.
+const DefaultMaxJobsPerSession = 5
+
+// DefaultRateLimitPerMinute is the default per-token request budget on the
+// /app/ surface (NRA-6107 security triage): generous for a mobile client,
+// small enough to bound a runaway or leaked token.
+const DefaultRateLimitPerMinute = 100
 
 // GroupTriggerConfig controls when the bot responds in group chats.
 type GroupTriggerConfig struct {

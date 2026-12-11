@@ -174,7 +174,8 @@ func DefaultConfig() *Config {
 				PublicURL:          "",
 				AllowInsecureHTTP:  false,
 				TurnTimeoutSeconds: 120,
-				MaxJobsPerSession:  50,
+				MaxJobsPerSession:  DefaultMaxJobsPerSession,
+				RateLimitPerMinute: DefaultRateLimitPerMinute,
 			},
 		},
 		Providers: ProvidersConfig{
