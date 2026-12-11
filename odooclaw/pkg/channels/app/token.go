@@ -51,6 +51,11 @@ const (
 	ErrCodeExpired   = "token_expired"
 	ErrCodeWrongAud  = "wrong_audience"
 	ErrCodeBadClaims = "bad_claims"
+	// ErrCodeRevoked: the token's jti is on the revocation list (NRA-6107
+	// security triage). Emitted by the channel's authentication path, which
+	// consults the list right after VerifyToken — VerifyToken itself stays
+	// stateless and pure so existing callers and tests keep working.
+	ErrCodeRevoked = "token_revoked"
 )
 
 // VerifyToken parses and verifies a stateless app token.

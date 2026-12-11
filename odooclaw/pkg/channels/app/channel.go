@@ -15,6 +15,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/channels"
 	"github.com/nicolasramos/odooclaw/pkg/config"
 	"github.com/nicolasramos/odooclaw/pkg/cron"
+	"github.com/nicolasramos/odooclaw/pkg/logger"
 )
 
 // drainTimeout bounds how long the turn boundary waits for the channel worker
@@ -42,6 +43,12 @@ type Channel struct {
 	dedupe sync.Map // key -> time.Time
 	// dedupeTTL is how long a client_message_id is remembered.
 	dedupeTTL time.Duration
+	// limiter is the per-subject request budget on the /app/ surface
+	// (NRA-6107 security triage). Built from cfg.RateLimitPerMinute.
+	limiter *rateLimiter
+	// noRevocationWarned fires the "revocation not enforceable" warning
+	// once, not per request.
+	noRevocationWarned sync.Once
 }
 
 // New builds the app channel. The caller (the gateway wiring) is responsible
@@ -58,9 +65,20 @@ func New(cfg config.AppConfig, msgBus *bus.MessageBus, reader agent.SessionReade
 		odooURL:     odooURL,
 		odooToken:   odooToken,
 		dedupeTTL:   10 * time.Minute,
+		limiter:     newRateLimiterFromConfig(cfg),
 	}
 	base.SetOwner(ch)
 	return ch
+}
+
+// warnNoRevocation logs once that the token revocation list cannot be
+// enforced because no session registry is wired (NRA-6107 security triage).
+// The channel keeps serving: the token TTL is bounded (<= 900 s), so the
+// degraded exposure is the same as the pre-revocation behaviour.
+func (c *Channel) warnNoRevocation() {
+	c.noRevocationWarned.Do(func() {
+		logger.WarnCF("channels.app", "token revocation not enforceable: no session registry wired", nil)
+	})
 }
 
 // WebhookPath mounts the channel on the shared mux.

@@ -29,7 +29,13 @@ type errDetail struct {
 const (
 	codeUnauthorized    = "unauthorized"
 	codeTokenExpired    = "token_expired"
-	codeInvalidRequest  = "invalid_request"
+	// codeTokenRevoked: the token's jti is on the revocation list
+	// (NRA-6107 security triage). The client must renegotiate a token.
+	codeTokenRevoked = "token_revoked"
+	// codeRateLimited: the token subject exhausted its per-minute budget
+	// (NRA-6107 security triage). The client backs off and retries.
+	codeRateLimited    = "rate_limited"
+	codeInvalidRequest = "invalid_request"
 	codeSessionNotFound = "session_not_found"
 	// codeNotResumable is reserved. §4.3 once implied a session could be
 	// non-resumable; that contradiction is resolved by the channel always
@@ -73,8 +79,24 @@ func (c *Channel) route(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Authenticate every route (§5.1): Bearer token, default-deny.
+	// authenticate also enforces the revocation list (NRA-6107 security
+	// triage): a revoked jti is rejected with 401 token_revoked here.
 	claims, err := c.authenticate(w, r)
 	if err != nil {
+		return
+	}
+
+	// Per-token rate limit (NRA-6107 security triage): keyed by subject so
+	// re-minting a token never resets the budget. Exceeding it answers
+	// 429 rate_limited before any work is done.
+	if !c.limiter.allow(claims.Subject, time.Now()) {
+		logger.WarnCF("channels.app", "app rate limit exceeded", map[string]any{
+			"sub":   claims.Subject,
+			"jti":   jtiPrefix(claims.ID),
+			"path":  r.URL.Path,
+			"limit": c.limiter.limit,
+		})
+		writeError(w, http.StatusTooManyRequests, codeRateLimited, "rate_limited")
 		return
 	}
 
@@ -139,6 +161,39 @@ func (c *Channel) authenticate(w http.ResponseWriter, r *http.Request) (*tokenCl
 		}
 		return nil, err
 	}
+
+	// Revocation list (NRA-6107 security triage): tokens are stateless, so
+	// without this a leaked token stays valid until it expires. The list
+	// lives in the session registry's SQLite (same file, same handle — the
+	// channel never opens a second one). Checked AFTER signature verification:
+	// probing which jtis are revoked must not be possible with a forged token.
+	if reg := c.reader.Registry(); reg != nil {
+		revoked, rerr := reg.IsTokenRevoked(claims.ID, time.Now())
+		if rerr != nil {
+			// Best-effort: a registry failure degrades to the pre-revocation
+			// behaviour (the token TTL is <= 900 s, so the exposure window is
+			// bounded) instead of bricking the channel.
+			logger.WarnCF("channels.app", "token revocation check failed", map[string]any{
+				"sub":   claims.Subject,
+				"jti":   jtiPrefix(claims.ID),
+				"error": rerr.Error(),
+			})
+		} else if revoked {
+			logger.WarnCF("channels.app", "revoked token rejected", map[string]any{
+				"sub": claims.Subject,
+				"jti": jtiPrefix(claims.ID),
+			})
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, codeTokenRevoked, "token_revoked")
+			return nil, &VerifyError{Code: ErrCodeRevoked, Msg: "token revoked"}
+		}
+	} else if c.reader != nil {
+		// No registry wired: revocation cannot be enforced. Warn once (not
+		// per request) and serve: the channel degrades to its documented
+		// nil-registry behaviour instead of rejecting every token.
+		c.warnNoRevocation()
+	}
+
 	return claims, nil
 }
 

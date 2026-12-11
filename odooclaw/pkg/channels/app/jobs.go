@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nicolasramos/odooclaw/pkg/config"
 	"github.com/nicolasramos/odooclaw/pkg/cron"
 	"github.com/nicolasramos/odooclaw/pkg/session"
 )
@@ -118,10 +119,12 @@ func (c *Channel) handleCreateJob(w http.ResponseWriter, r *http.Request, claims
 		return
 	}
 
-	// Tope max_jobs_per_session (§5.8).
+	// Tope max_jobs_per_session (§5.8). Unset (<= 0) falls back to the
+	// shared safe default (NRA-6107 security triage: 5, was 50 — a cost
+	// abuse vector for a mobile client).
 	maxJobs := c.cfg.MaxJobsPerSession
 	if maxJobs <= 0 {
-		maxJobs = 50
+		maxJobs = config.DefaultMaxJobsPerSession
 	}
 	existing := 0
 	for _, j := range c.crons.ListJobs(true) {

@@ -103,7 +103,27 @@ CREATE INDEX IF NOT EXISTS idx_session_records_owner
 	ON session_records (user_id, workspace);
 CREATE INDEX IF NOT EXISTS idx_session_records_key
 	ON session_records (session_key);
-`
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+	jti        TEXT PRIMARY KEY,
+	subject    TEXT NOT NULL DEFAULT '',
+	revoked_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+`;
+
+// The revocation list (NRA-6107 security triage) lives in the SAME database
+// as the session records: one handle, one file (sessions.sqlite), no second
+// SQLite open that could race under SQLITE_BUSY.
+//
+// revoked_tokens stores one row per revoked token jti. Timestamps are unix
+// seconds (INTEGER), unlike the TEXT timestamps of session_records: they are
+// only ever compared (expires_at > now), never displayed, and INTEGER
+// comparison is exact where RFC3339 string comparison is not (trailing-zero
+// fractional seconds sort wrongly as text).
+//
+// A row stops counting once the token's own expiry has passed: VerifyToken
+// rejects an expired token before the revocation check ever runs, so the row
+// is dead weight and PurgeExpiredRevocations reclaims it.
 
 // SessionID derives the stable identity of a session from user + workspace +
 // document. The channel is deliberately absent: switching channels must not
@@ -391,4 +411,68 @@ func (r *Registry) Close() error {
 		return nil
 	}
 	return r.db.Close()
+}
+
+// --- Token revocation list (NRA-6107 security triage) ---------------------
+//
+// App tokens are stateless (HMAC-SHA256, TTL <= 900 s): without this list a
+// leaked token grants access to the user's sessions until it expires, and
+// the only cut is rotating the secret — which invalidates every client. The
+// list is the surgical measure: revoke one jti, that token dies on the next
+// request. Expired rows do not affect correctness (IsTokenRevoked ignores
+// them); they are reclaimed by PurgeExpiredRevocations, which the caller
+// runs at startup or on a schedule.
+
+// RevokeToken adds a token jti to the revocation list. expiresAt is the
+// token's own expiry: once it passes, the row stops counting (the token is
+// rejected as expired before the revocation check) and is purged. Revoking
+// the same jti twice is a no-op replace, never an error.
+func (r *Registry) RevokeToken(jti, subject string, expiresAt time.Time) error {
+	if r.db == nil {
+		return fmt.Errorf("session registry not open")
+	}
+	if strings.TrimSpace(jti) == "" {
+		return fmt.Errorf("revoke token: empty jti")
+	}
+	_, err := r.db.Exec(
+		`INSERT OR REPLACE INTO revoked_tokens (jti, subject, revoked_at, expires_at)
+		 VALUES (?, ?, ?, ?)`,
+		jti, subject, time.Now().Unix(), expiresAt.Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("revoke token: %w", err)
+	}
+	return nil
+}
+
+// IsTokenRevoked reports whether the jti is on the revocation list and the
+// token has not expired yet. A row whose expires_at has passed does not
+// count: VerifyToken rejects an expired token before any revocation check.
+func (r *Registry) IsTokenRevoked(jti string, now time.Time) (bool, error) {
+	if r.db == nil {
+		return false, fmt.Errorf("session registry not open")
+	}
+	var n int
+	err := r.db.QueryRow(
+		`SELECT COUNT(*) FROM revoked_tokens WHERE jti = ? AND expires_at > ?`,
+		jti, now.Unix(),
+	).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("check revoked token: %w", err)
+	}
+	return n > 0, nil
+}
+
+// PurgeExpiredRevocations deletes rows whose token has expired and returns
+// how many were removed. Safe to call at startup or on a schedule.
+func (r *Registry) PurgeExpiredRevocations(now time.Time) (int64, error) {
+	if r.db == nil {
+		return 0, fmt.Errorf("session registry not open")
+	}
+	res, err := r.db.Exec(`DELETE FROM revoked_tokens WHERE expires_at <= ?`, now.Unix())
+	if err != nil {
+		return 0, fmt.Errorf("purge revoked tokens: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
