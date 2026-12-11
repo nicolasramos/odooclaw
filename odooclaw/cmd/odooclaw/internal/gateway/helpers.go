@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -396,6 +397,33 @@ func setupCronTool(
 	return cronService
 }
 
+// appInsecureHTTPWarning returns the loud startup warning when the app
+// channel runs with allow_insecure_http=true on a NON-localhost public URL
+// (NRA-6107 security triage): the tokens then travel in clear text and
+// anyone on the network can capture them. Returns "" when there is nothing
+// to warn about — https, localhost/127.0.0.1 (the documented dev case), or
+// the flag off (the mount rejects a non-localhost http URL before this
+// matters, so the error path owns that case).
+//
+// Pure function: the decision is testable without booting the gateway.
+func appInsecureHTTPWarning(publicURL string, allowInsecure bool) string {
+	if !allowInsecure || !strings.HasPrefix(publicURL, "http://") {
+		return ""
+	}
+	rest := strings.TrimPrefix(publicURL, "http://")
+	host := strings.SplitN(rest, "/", 2)[0]
+	// Strip the port: "localhost:18069" is the dev case, not a remote host.
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "localhost" || host == "127.0.0.1" {
+		return ""
+	}
+	return "INSECURE: app channel running with plain HTTP on a non-localhost public URL (" +
+		publicURL + "); app tokens travel in clear text and can be captured on the network. " +
+		"Set channels.app.allow_insecure_http=false and serve TLS in production."
+}
+
 // mountAppChannel builds the mobile-client channel (NRA-6107) and registers
 // it on the channel manager. It is default-deny: the channel is only mounted
 // when enabled AND a token secret of at least 32 bytes is set AND a public
@@ -429,7 +457,18 @@ func mountAppChannel(
 		if host != "localhost" && host != "127.0.0.1" && !appCfg.AllowInsecureHTTP {
 			return fmt.Errorf("channels.app.public_url is http and not localhost; set allow_insecure_http to accept it")
 		}
-		if !strings.HasPrefix(publicURL, "https://") {
+		// Loud warning (NRA-6107 security triage): plain HTTP on a
+		// non-localhost URL with allow_insecure_http=true means the app
+		// tokens travel in clear text and anyone on the network can capture
+		// them. The mount is NOT blocked (.21 verification keeps working),
+		// but the warning must be impossible to miss: console + structured
+		// log, every startup.
+		if warning := appInsecureHTTPWarning(publicURL, appCfg.AllowInsecureHTTP); warning != "" {
+			logger.WarnCF("channels.app", warning, map[string]any{
+				"public_url": publicURL,
+				"host":       host,
+			})
+		} else {
 			logger.WarnCF("channels.app", "App channel public_url is plain http", map[string]any{
 				"public_url": publicURL,
 			})
