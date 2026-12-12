@@ -24,18 +24,24 @@ func OpenSessionRegistry(workspace string) (*session.Registry, error) {
 // so the same topic resumed from another channel lands on the same record.
 // The channel and the last message always follow the latest message.
 //
+// It returns the session id and the document it worked on, so the caller can
+// carry them into the turn metadata and tools (artifacts, notably) can file
+// what they produce under the right session. An empty id means there is no
+// session to name — no identity, or a registry that is not wired — and the
+// caller must treat that as "unknown", never as a value to invent.
+//
 // Failures are logged, never propagated: the registry is an index over the
 // conversation, and a broken index must not break message processing.
-func touchSessionRegistry(agent *AgentInstance, opts processOptions) {
+func touchSessionRegistry(agent *AgentInstance, opts processOptions) (sessionID, document string) {
 	if agent == nil || agent.Registry == nil {
-		return
+		return "", ""
 	}
 	user := strings.TrimSpace(opts.SenderID)
 	if user == "" {
 		// No identity to own the session (heartbeat, cron): nothing to index.
-		return
+		return "", ""
 	}
-	document := session.ExtractDocument(opts.UserMessage)
+	document = session.ExtractDocument(opts.UserMessage)
 
 	subject := opts.SessionKey
 	if document != "" {
@@ -47,7 +53,7 @@ func touchSessionRegistry(agent *AgentInstance, opts processOptions) {
 			"session": opts.SessionKey,
 			"error":   err.Error(),
 		})
-		return
+		return "", document
 	}
 	if err := agent.Registry.Touch(rec.ID, session.TouchUpdate{
 		Channel:     opts.Channel,
@@ -60,6 +66,7 @@ func touchSessionRegistry(agent *AgentInstance, opts processOptions) {
 			"error":   err.Error(),
 		})
 	}
+	return rec.ID, document
 }
 
 func firstLine(s string) string {
