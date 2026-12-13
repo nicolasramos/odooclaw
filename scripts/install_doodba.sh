@@ -8,18 +8,39 @@
 #
 # Or from a cloned repo:
 #   bash scripts/install_doodba.sh
+#
+# Non-interactive (automation / CI):
+#   ODOO_PASSWORD=... OPENAI_API_KEY=... \
+#   bash scripts/install_doodba.sh --yes --odoo-version 18.0
+#
+# Preview without writing anything:
+#   bash scripts/install_doodba.sh --dry-run --odoo-version 18.0
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
 # -- Constants ---------------------------------------------------------------
-readonly SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
+readonly SCRIPT_VERSION
 readonly ODOOCLAW_REPO="https://github.com/nicolasramos/odooclaw"
 # The Odoo modules live in their own repository since their extraction out of
 # ODOOCLAW_REPO. One branch per Odoo version, named after it.
 readonly ODOOCLAW_ADDONS_REPO="https://github.com/nicolasramos/odoo-addons"
-readonly TEMP_REPO="/tmp/odooclaw_install_$(date +%s)"
-readonly ADDONS_TEMP_REPO="/tmp/odooclaw_addons_$(date +%s)"
-readonly SUPPORTED_VERSIONS=("16.0" "17.0" "18.0")
+TEMP_REPO="/tmp/odooclaw_install_$(date +%s)"
+readonly TEMP_REPO
+ADDONS_TEMP_REPO="/tmp/odooclaw_addons_$(date +%s)"
+readonly ADDONS_TEMP_REPO
+# Odoo 19.0 was added in v1.2.0 (NRA-6291): mail_bot_odooclaw 19.0.1.9.0 is
+# measured as installed on a live Odoo 19 database (odoo-addons branch 19.0,
+# lab DB oc19test on 192.168.1.21, re-verified 2026-12-13). The Doodba
+# *template* repo (odooclaw-doodba) has no 19.0 branch yet; that is tracked
+# as a separate issue and does not block installing into an existing
+# Doodba stack that already runs Odoo 19.
+readonly SUPPORTED_VERSIONS=("16.0" "17.0" "18.0" "19.0")
+
+# -- Runtime state (set by parse_args) ---------------------------------------
+ASSUME_YES=0
+DRY_RUN=0
+ODOO_VERSION_OVERRIDE=""
 
 # -- Color helpers -----------------------------------------------------------
 RED="" GREEN="" YELLOW="" BLUE="" BOLD="" RESET=""
@@ -32,13 +53,57 @@ if [ -t 1 ]; then
   RESET="\033[0m"
 fi
 
-log()  { printf "${BLUE}[INFO]${RESET}  %s\n" "$*"; }
-warn() { printf "${YELLOW}[WARN]${RESET}  %s\n" "$*"; }
-ok()   { printf "${GREEN}[OK]${RESET}    %s\n" "$*"; }
-fail() { printf "${RED}[FAIL]${RESET}  %s\n" "$*" >&2; exit 1; }
+log()  { printf '%b[INFO]%b  %s\n' "$BLUE" "$RESET" "$*"; }
+warn() { printf '%b[WARN]%b  %s\n' "$YELLOW" "$RESET" "$*"; }
+ok()   { printf '%b[OK]%b    %s\n' "$GREEN" "$RESET" "$*"; }
+fail() { printf '%b[FAIL]%b  %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 
 separator() {
-  printf "\n${BOLD}--- %s ---${RESET}\n\n" "$*"
+  printf '\n%b--- %s ---%b\n\n' "$BOLD" "$*" "$RESET"
+}
+
+usage() {
+  cat <<'USAGE'
+install_doodba.sh — OdooClaw installer for existing Doodba stacks
+
+Usage:
+  bash install_doodba.sh [options]
+  Must run from the root of a Doodba project (directory holding
+  devel.yaml / prod.yaml / docker-compose.yml).
+
+Options:
+  --help, -h              Show this help and exit (changes nothing).
+  --version               Print the script version and exit.
+  --version <ver>         Select the target Odoo version (same as
+                          --odoo-version <ver>).
+  --odoo-version <ver>    Target Odoo version: 16.0, 17.0, 18.0 or 19.0.
+                          Skips auto-detection.
+  --yes, -y,
+  --non-interactive       Accept all defaults; never prompt. Secrets must
+                          come from the environment (see below).
+  --dry-run, -n           Print the installation plan and exit. Creates
+                          and modifies nothing.
+
+Environment variables (used with --yes):
+  ODOO_DB                 Odoo database name            (default: prod)
+  ODOO_USERNAME            Odoo admin user              (default: admin)
+  ODOO_PASSWORD            Odoo admin password          (required)
+  ODOOCLAW_LLM_PROVIDER    openai, anthropic, openrouter, groq, ollama,
+                           gemini                       (default: openai)
+  ODOOCLAW_LLM_MODEL       Model name                   (provider default)
+  ODOOCLAW_LLM_API_BASE    API base URL                 (provider default)
+  ODOOCLAW_LLM_API_KEY     LLM API key; falls back to
+  OPENAI_API_KEY           OPENAI_API_KEY               (required)
+  ODOOCLAW_BROWSER_COPILOT Set to 1 to also install the
+                           Browser Copilot service      (default: 0)
+  ODOOCLAW_BROWSER_COPILOT_DOMAINS
+                           Allowed domains for the Browser Copilot
+
+Examples:
+  bash install_doodba.sh --dry-run --odoo-version 18.0
+  ODOO_PASSWORD=secret OPENAI_API_KEY=sk-... \
+    bash install_doodba.sh --yes --odoo-version 18.0
+USAGE
 }
 
 # -- Cleanup -----------------------------------------------------------------
@@ -54,30 +119,125 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# -- Argument parsing ----------------------------------------------------------
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --help|-h)
+        usage
+        exit 0
+        ;;
+      --version)
+        # Bare --version prints the script version; --version <ver> selects
+        # the target Odoo version (notation used by the NRA-6291 test plan).
+        if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
+          ODOO_VERSION_OVERRIDE="$2"
+          shift 2
+        else
+          printf 'install_doodba.sh %s\n' "$SCRIPT_VERSION"
+          exit 0
+        fi
+        ;;
+      --version=*)
+        ODOO_VERSION_OVERRIDE="${1#*=}"
+        shift
+        ;;
+      --odoo-version)
+        if [ $# -lt 2 ]; then
+          echo "--odoo-version requires a value" >&2
+          usage >&2
+          exit 2
+        fi
+        ODOO_VERSION_OVERRIDE="$2"
+        shift 2
+        ;;
+      --odoo-version=*)
+        ODOO_VERSION_OVERRIDE="${1#*=}"
+        shift
+        ;;
+      --yes|-y|--non-interactive)
+        ASSUME_YES=1
+        shift
+        ;;
+      --dry-run|-n)
+        DRY_RUN=1
+        shift
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [ -n "$ODOO_VERSION_OVERRIDE" ]; then
+    validate_version "$ODOO_VERSION_OVERRIDE"
+  fi
+}
+
+validate_version() {
+  local candidate="$1" v valid=0
+  for v in "${SUPPORTED_VERSIONS[@]}"; do
+    if [ "$candidate" = "$v" ]; then
+      valid=1
+      break
+    fi
+  done
+  if [ "$valid" -ne 1 ]; then
+    fail "Unsupported Odoo version: ${candidate}. Supported: ${SUPPORTED_VERSIONS[*]}"
+  fi
+}
+
 # -- Prompt helpers ----------------------------------------------------------
 prompt_default() {
-  local label="$1" default="$2"
-  printf "  ${BOLD}%s${RESET} [${default}]: " "$label" >&2
-  read -r answer
-  echo "${answer:-$default}"
+  local label="$1" default="$2" answer=""
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    printf '%s\n' "$default"
+    return 0
+  fi
+  printf '  %b%s%b [%s]: ' "$BOLD" "$label" "$RESET" "$default" >&2
+  read -r answer || true
+  printf '%s\n' "${answer:-$default}"
 }
 
 prompt_password() {
-  local label="$1"
-  printf "  ${BOLD}%s${RESET}: " "$label" >&2
-  read -rs answer
+  local label="$1" answer=""
+  printf '  %b%s%b: ' "$BOLD" "$label" "$RESET" >&2
+  read -rs answer || true
   echo "" >&2
-  echo "$answer"
+  printf '%s\n' "$answer"
 }
 
 prompt_yesno() {
-  local label="$1" default="${2:-Y}"
+  local label="$1" default="${2:-Y}" answer=""
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    case "$default" in
+      [Yy]*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   local options=""
   [ "$default" = "Y" ] && options="[Y/n]" || options="[y/N]"
-  printf "  ${BOLD}%s${RESET} %s: " "$label" "$options" >&2
-  read -r answer
+  printf '  %b%s%b %s: ' "$BOLD" "$label" "$RESET" "$options" >&2
+  read -r answer || true
   answer="${answer:-$default}"
   [[ "$answer" =~ ^[Yy] ]]
+}
+
+# -- LLM provider defaults -----------------------------------------------------
+# Sets DEFAULT_MODEL / DEFAULT_BASE for the given provider.
+llm_provider_defaults() {
+  local provider="$1"
+  DEFAULT_MODEL="gpt-4o-mini"
+  DEFAULT_BASE="https://api.openai.com/v1"
+  case "$provider" in
+    anthropic)   DEFAULT_MODEL="claude-sonnet-4-20250514"; DEFAULT_BASE="https://api.anthropic.com" ;;
+    openrouter)  DEFAULT_MODEL="openai/gpt-4o-mini"; DEFAULT_BASE="https://openrouter.ai/api/v1" ;;
+    groq)        DEFAULT_MODEL="llama-3.3-70b-versatile"; DEFAULT_BASE="https://api.groq.com/openai/v1" ;;
+    ollama)      DEFAULT_MODEL="llama3"; DEFAULT_BASE="http://host.docker.internal:11434/v1" ;;
+    gemini)      DEFAULT_MODEL="gemini-2.0-flash"; DEFAULT_BASE="https://generativelanguage.googleapis.com/v1beta/openai" ;;
+  esac
 }
 
 # -- Compose include helpers --------------------------------------------------
@@ -92,7 +252,8 @@ ensure_compose_include_entry() {
     return 0
   fi
 
-  local backup_file="${compose_target}.bak.$(date +%s)"
+  local backup_file
+  backup_file="${compose_target}.bak.$(date +%s)"
   cp "$compose_target" "$backup_file"
 
   local tmp_file
@@ -123,6 +284,7 @@ ensure_compose_include_entry() {
 
 integrate_odooclaw_include() {
   local found_compose=0
+  local compose_target
 
   for compose_target in devel.yaml prod.yaml; do
     if [ -f "$compose_target" ]; then
@@ -143,36 +305,42 @@ integrate_odooclaw_include() {
 phase_prerequisites() {
   separator "Phase 1/7: Checking prerequisites"
 
-  local missing=0
-
-  for cmd in docker git openssl; do
-    if command -v "$cmd" &>/dev/null; then
-      ok "$cmd found ($(command -v "$cmd"))"
-    else
-      fail "$cmd is required but not found in PATH"
-      missing=1
-    fi
-  done
-
-  # Docker compose check (v2 plugin or standalone)
-  if docker compose version &>/dev/null 2>&1; then
-    ok "docker compose (plugin) found"
-  elif command -v docker-compose &>/dev/null; then
-    ok "docker-compose (standalone) found"
-  else
-    fail "docker compose (v2 plugin or standalone) is required"
-    missing=1
-  fi
-
-  [ "$missing" -eq 0 ] || fail "Install missing dependencies and re-run."
-
-  # Verify we are inside a Doodba project
+  # Location check first: running in the wrong directory is a cheap,
+  # readable failure, and it must fire before any tool probing so that
+  # non-interactive runs outside a Doodba project fail with a clear message
+  # (NRA-6291 AC12).
   if [ ! -f "docker-compose.yml" ] && [ ! -f "devel.yaml" ] && [ ! -f "prod.yaml" ]; then
-    warn "No docker-compose.yml, devel.yaml or prod.yaml found."
+    warn "No docker-compose.yml, devel.yaml or prod.yaml found in $(pwd)."
     warn "Make sure you are in the root of a Doodba project."
+    if [ "$ASSUME_YES" -eq 1 ]; then
+      fail "Not inside a Doodba project. Run from the root of your Doodba stack (the directory holding devel.yaml / prod.yaml)."
+    fi
     if ! prompt_yesno "Continue anyway?" "N"; then
       fail "Aborted by user."
     fi
+  fi
+
+  # Tool checks. In --dry-run mode a missing tool downgrades to a warning:
+  # the plan is informational and must work on machines without Docker.
+  local cmd
+  for cmd in docker git openssl; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      ok "$cmd found ($(command -v "$cmd"))"
+    elif [ "$DRY_RUN" -eq 1 ]; then
+      warn "$cmd not found in PATH (dry-run continues)"
+    else
+      fail "$cmd is required but not found in PATH"
+    fi
+  done
+
+  if docker compose version >/dev/null 2>&1; then
+    ok "docker compose (plugin) found"
+  elif command -v docker-compose >/dev/null 2>&1; then
+    ok "docker-compose (standalone) found"
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    warn "docker compose not found (dry-run continues)"
+  else
+    fail "docker compose (v2 plugin or standalone) is required"
   fi
 }
 
@@ -182,7 +350,14 @@ phase_prerequisites() {
 phase_detect_version() {
   separator "Phase 2/7: Detecting Odoo version"
 
-  local detected=""
+  if [ -n "$ODOO_VERSION_OVERRIDE" ]; then
+    ODOO_VERSION="$ODOO_VERSION_OVERRIDE"
+    log "Odoo version given on the command line: ${ODOO_VERSION}"
+    ok "Odoo version: ${ODOO_VERSION}"
+    return 0
+  fi
+
+  local detected="" ver
   for ver in "${SUPPORTED_VERSIONS[@]}"; do
     if [ -d "odoo/custom/src/${ver}" ]; then
       detected="$ver"
@@ -191,30 +366,71 @@ phase_detect_version() {
   done
 
   if [ -n "$detected" ]; then
-    log "Detected Odoo version(s): ${detected}"
-    # If multiple versions, ask
+    # If multiple versions, pick deterministically.
     local count
     count=$(find odoo/custom/src -maxdepth 1 -mindepth 1 -type d -regex '.*/[0-9]+\.[0-9]+' | wc -l | tr -d ' ')
     if [ "$count" -gt 1 ]; then
       warn "Multiple Odoo versions detected."
-      ODOO_VERSION=$(prompt_default "Which Odoo version to install the module for?" "$detected")
+      if [ "$ASSUME_YES" -eq 1 ]; then
+        # SUPPORTED_VERSIONS is ordered ascending; $detected holds the last
+        # (highest) supported version found, so non-interactive runs pick the
+        # highest instead of prompting.
+        ODOO_VERSION="$detected"
+        log "Non-interactive mode: selecting the highest supported version: ${ODOO_VERSION}"
+      else
+        ODOO_VERSION=$(prompt_default "Which Odoo version to install the module for?" "$detected")
+      fi
     else
       ODOO_VERSION="$detected"
     fi
   else
     warn "Could not auto-detect Odoo version from directory structure."
     log "Supported versions: ${SUPPORTED_VERSIONS[*]}"
+    if [ "$ASSUME_YES" -eq 1 ]; then
+      fail "Could not detect the Odoo version (no odoo/custom/src/<version> directory found). Re-run with --odoo-version and one of: ${SUPPORTED_VERSIONS[*]}"
+    fi
     ODOO_VERSION=$(prompt_default "Enter Odoo version" "18.0")
   fi
 
-  # Validate version
-  local valid=0
-  for v in "${SUPPORTED_VERSIONS[@]}"; do
-    [ "$ODOO_VERSION" = "$v" ] && valid=1 && break
-  done
-  [ "$valid" -eq 1 ] || fail "Unsupported Odoo version: ${ODOO_VERSION}. Supported: ${SUPPORTED_VERSIONS[*]}"
+  validate_version "$ODOO_VERSION"
 
   ok "Odoo version: ${ODOO_VERSION}"
+}
+
+# ============================================================================
+# DRY-RUN plan (replaces phases 3-7 when --dry-run is given)
+# ============================================================================
+phase_dry_run_plan() {
+  separator "Dry run — installation plan (nothing will be modified)"
+
+  printf '  %bSource:%b     %s (main)\n' "$BOLD" "$RESET" "$ODOOCLAW_REPO"
+  printf '  %bAddons:%b     %s branch %s\n' "$BOLD" "$RESET" "$ODOOCLAW_ADDONS_REPO" "$ODOO_VERSION"
+  echo ""
+  printf '  %bFiles that would be created or modified:%b\n' "$BOLD" "$RESET"
+  echo "    odoo/custom/src/private/mail_bot_odooclaw/   - Odoo module (replaced)"
+  echo "    odoo/custom/src/private/odooclaw_mcp/        - module dependency (replaced)"
+  echo "    odooclaw/                                   - gateway source (build context)"
+  echo "    odooclaw/config/config.json                 - created only if absent"
+  echo "    odooclaw.yaml                               - compose services (odooclaw, redis)"
+  echo "    .docker/odoo.env                            - backed up, OdooClaw block appended"
+  echo "    devel.yaml / prod.yaml                      - 'include: odooclaw.yaml' added (backed up)"
+  echo ""
+  printf '  %bConfiguration (secrets masked):%b\n' "$BOLD" "$RESET"
+  echo "    Odoo DB:        ${ODOO_DB:-prod}"
+  echo "    Odoo user:      ${ODOO_USERNAME:-admin}"
+  echo "    Odoo password:  \$ODOO_PASSWORD (set)"
+  local provider="${ODOOCLAW_LLM_PROVIDER:-openai}"
+  llm_provider_defaults "$provider"
+  echo "    LLM provider:   $provider"
+  echo "    LLM model:      ${ODOOCLAW_LLM_MODEL:-$DEFAULT_MODEL}"
+  echo "    LLM API base:   ${ODOOCLAW_LLM_API_BASE:-$DEFAULT_BASE}"
+  echo "    LLM API key:    \$ODOOCLAW_LLM_API_KEY / \$OPENAI_API_KEY (set)"
+  case "${ODOOCLAW_BROWSER_COPILOT:-0}" in
+    1|true|yes) echo "    Browser Copilot: enabled" ;;
+    *)          echo "    Browser Copilot: disabled (set ODOOCLAW_BROWSER_COPILOT=1 to enable)" ;;
+  esac
+  echo ""
+  printf '  %bNo files were created or modified.%b\n' "$GREEN" "$RESET"
 }
 
 # ============================================================================
@@ -229,7 +445,7 @@ phase_clone_and_copy() {
   # Clone (shallow)
   if [ ! -d "$TEMP_REPO/.git" ]; then
     log "Cloning OdooClaw repository (shallow)..."
-    git clone --depth 1 "$ODOOCLAW_REPO" "$TEMP_REPO" 2>/dev/null || \
+    git clone --depth 1 "$ODOOCLAW_REPO" "$TEMP_REPO" >/dev/null 2>&1 || \
       fail "Failed to clone ${ODOOCLAW_REPO}"
     ok "Repository cloned."
   fi
@@ -238,7 +454,7 @@ phase_clone_and_copy() {
   if [ ! -d "$ADDONS_TEMP_REPO/.git" ]; then
     log "Cloning OdooClaw addons repository (branch ${ODOO_VERSION})..."
     git clone --depth 1 --branch "$ODOO_VERSION" "$ODOOCLAW_ADDONS_REPO" \
-      "$ADDONS_TEMP_REPO" 2>/dev/null || \
+      "$ADDONS_TEMP_REPO" >/dev/null 2>&1 || \
       fail "Failed to clone ${ODOOCLAW_ADDONS_REPO} branch ${ODOO_VERSION}. Check that the branch exists."
     ok "Addons repository cloned."
   fi
@@ -259,38 +475,103 @@ phase_clone_and_copy() {
   mkdir -p "$ODOOCLAW_DIR"
   mkdir -p "$ODOOCLAW_DIR/config"
 
-  # Copy Odoo module (idempotent)
+  # Copy Odoo module (idempotent: replace any previous copy)
   local module_dest="$PRIVATE_ADDONS/mail_bot_odooclaw"
   if [ -d "$module_dest" ]; then
     warn "Module already exists at ${module_dest}. Updating..."
     rm -rf "$module_dest"
   fi
-  cp -r "$module_src" "$module_dest/"
+  cp -R "$module_src" "$module_dest"
   ok "Odoo module copied to ${module_dest}"
+
+  # mail_bot_odooclaw depends on odooclaw_mcp (same addons repo, every
+  # supported branch). Without it Odoo refuses to install the module, so copy
+  # it too. (NRA-6291: the installer previously copied only mail_bot_odooclaw.)
+  local mcp_src="$ADDONS_TEMP_REPO/odooclaw_mcp"
+  if [ -d "$mcp_src" ]; then
+    local mcp_dest="$PRIVATE_ADDONS/odooclaw_mcp"
+    if [ -d "$mcp_dest" ]; then
+      rm -rf "$mcp_dest"
+    fi
+    cp -R "$mcp_src" "$mcp_dest"
+    ok "Module dependency odooclaw_mcp copied to ${mcp_dest}"
+  else
+    warn "odooclaw_mcp not found in ${ODOOCLAW_ADDONS_REPO} branch ${ODOO_VERSION}."
+    warn "mail_bot_odooclaw declares it as a dependency and will not install without it."
+  fi
 
   # Copy gateway source (idempotent - only if not already present)
   if [ -f "$ODOOCLAW_DIR/go.mod" ]; then
     warn "Gateway source already exists at ${ODOOCLAW_DIR}/. Updating..."
     rsync -a --exclude='config/config.json' "$TEMP_REPO/odooclaw/" "$ODOOCLAW_DIR/" 2>/dev/null || {
       # Fallback if rsync not available
-      cp -rn "$TEMP_REPO/odooclaw/"* "$ODOOCLAW_DIR/" 2>/dev/null || true
+      cp -Rn "$TEMP_REPO/odooclaw/." "$ODOOCLAW_DIR" 2>/dev/null || true
     }
   else
-    cp -r "$TEMP_REPO/odooclaw/"* "$ODOOCLAW_DIR/"
+    cp -R "$TEMP_REPO/odooclaw/." "$ODOOCLAW_DIR"
   fi
   ok "Gateway source copied to ${ODOOCLAW_DIR}/"
 
   # Copy example files for reference
   mkdir -p "$ODOOCLAW_DIR/examples"
-  cp -r "$TEMP_REPO/examples/doodba/"* "$ODOOCLAW_DIR/examples/" 2>/dev/null || true
+  cp -R "$TEMP_REPO/examples/doodba/." "$ODOOCLAW_DIR/examples/" 2>/dev/null || true
   ok "Example files copied to ${ODOOCLAW_DIR}/examples/"
 }
 
 # ============================================================================
 # PHASE 4: Interactive configuration
 # ============================================================================
+configure_non_interactive() {
+  local missing_secrets=""
+
+  CFG_ODOO_DB="${ODOO_DB:-prod}"
+  CFG_ODOO_USER="${ODOO_USERNAME:-admin}"
+  CFG_ODOO_PASS="${ODOO_PASSWORD:-}"
+  if [ -z "$CFG_ODOO_PASS" ]; then
+    missing_secrets="${missing_secrets} ODOO_PASSWORD"
+  fi
+
+  CFG_LLM_PROVIDER="${ODOOCLAW_LLM_PROVIDER:-openai}"
+  llm_provider_defaults "$CFG_LLM_PROVIDER"
+  CFG_LLM_MODEL="${ODOOCLAW_LLM_MODEL:-$DEFAULT_MODEL}"
+  CFG_LLM_API_BASE="${ODOOCLAW_LLM_API_BASE:-$DEFAULT_BASE}"
+  CFG_LLM_API_KEY="${ODOOCLAW_LLM_API_KEY:-${OPENAI_API_KEY:-}}"
+  if [ -z "$CFG_LLM_API_KEY" ]; then
+    missing_secrets="${missing_secrets} OPENAI_API_KEY (or ODOOCLAW_LLM_API_KEY)"
+  fi
+
+  case "${ODOOCLAW_BROWSER_COPILOT:-0}" in
+    1|true|yes) INSTALL_BROWSER_COPILOT=1 ;;
+    *)          INSTALL_BROWSER_COPILOT=0 ;;
+  esac
+  if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
+    CFG_BC_DOMAINS="${ODOOCLAW_BROWSER_COPILOT_DOMAINS:-${CFG_ODOO_DB}.com,localhost,127.0.0.1}"
+  fi
+
+  if [ -n "$missing_secrets" ]; then
+    fail "Non-interactive mode (--yes) requires these environment variables:${missing_secrets}"
+  fi
+
+  log "Generating secure tokens..."
+  BC_TOKEN=$(openssl rand -hex 16)
+
+  log "Non-interactive configuration (secrets masked):"
+  log "  Odoo DB=${CFG_ODOO_DB} user=${CFG_ODOO_USER} password=********"
+  log "  LLM provider=${CFG_LLM_PROVIDER} model=${CFG_LLM_MODEL} api_base=${CFG_LLM_API_BASE} key=********"
+  if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
+    log "  Browser Copilot enabled (domains: ${CFG_BC_DOMAINS})"
+  else
+    log "  Browser Copilot disabled"
+  fi
+}
+
 phase_configure() {
   separator "Phase 4/7: Configuration"
+
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    configure_non_interactive
+    return 0
+  fi
 
   # --- Odoo connection ---
   log "Odoo connection settings:"
@@ -305,18 +586,9 @@ phase_configure() {
   log "  Supported: openai, anthropic, openrouter, groq, ollama, gemini"
   CFG_LLM_PROVIDER=$(prompt_default "  Provider" "openai")
 
-  local default_model="gpt-4o-mini"
-  local default_base="https://api.openai.com/v1"
-  case "$CFG_LLM_PROVIDER" in
-    anthropic)   default_model="claude-sonnet-4-20250514"; default_base="https://api.anthropic.com" ;;
-    openrouter)  default_model="openai/gpt-4o-mini"; default_base="https://openrouter.ai/api/v1" ;;
-    groq)        default_model="llama-3.3-70b-versatile"; default_base="https://api.groq.com/openai/v1" ;;
-    ollama)      default_model="llama3"; default_base="http://host.docker.internal:11434/v1" ;;
-    gemini)      default_model="gemini-2.0-flash"; default_base="https://generativelanguage.googleapis.com/v1beta/openai" ;;
-  esac
-
-  CFG_LLM_MODEL=$(prompt_default "  Model" "$default_model")
-  CFG_LLM_API_BASE=$(prompt_default "  API base URL" "$default_base")
+  llm_provider_defaults "$CFG_LLM_PROVIDER"
+  CFG_LLM_MODEL=$(prompt_default "  Model" "$DEFAULT_MODEL")
+  CFG_LLM_API_BASE=$(prompt_default "  API base URL" "$DEFAULT_BASE")
   log "  API key (input hidden):"
   CFG_LLM_API_KEY=$(prompt_password "  API key")
 
@@ -359,6 +631,7 @@ phase_generate_configs() {
       sed -i.bak '/# OdooClaw Settings/,/# End OdooClaw Settings/d' "$env_file" && rm -f "${env_file}.bak"
     fi
   else
+    mkdir -p "$(dirname "$env_file")"
     touch "$env_file"
   fi
 
@@ -507,6 +780,7 @@ phase_docker_compose() {
 
   local compose_file="odooclaw.yaml"
   local has_yaml_include=0
+  local f
 
   # Check if any existing compose file uses include: directive
   for f in devel.yaml prod.yaml docker-compose.yml; do
@@ -624,15 +898,15 @@ VOLUMES
   log "To integrate with your existing Doodba stack:"
   echo ""
   if [ "$has_yaml_include" -eq 1 ]; then
-    printf "  ${GREEN}Option A (recommended):${RESET} The include directive is already in use.\n"
-    printf "  Add this line at the top of your compose file:\n"
-    printf "    ${BOLD}include:\n      - odooclaw.yaml${RESET}\n\n"
+    printf '  %bOption A (recommended):%b The include directive is already in use.\n' "$GREEN" "$RESET"
+    printf '  Add this line at the top of your compose file:\n'
+    printf '    %binclude:\n      - odooclaw.yaml%b\n\n' "$BOLD" "$RESET"
   else
-    printf "  ${GREEN}Option A:${RESET} Add at the top of your prod.yaml or devel.yaml:\n"
-    printf "    ${BOLD}include:\n      - odooclaw.yaml${RESET}\n\n"
+    printf '  %bOption A:%b Add at the top of your prod.yaml or devel.yaml:\n' "$GREEN" "$RESET"
+    printf '    %binclude:\n      - odooclaw.yaml%b\n\n' "$BOLD" "$RESET"
   fi
-  printf "  ${GREEN}Option B:${RESET} Use the -f flag when starting:\n"
-  printf "    ${BOLD}docker compose -f prod.yaml -f odooclaw.yaml up -d${RESET}\n\n"
+  printf '  %bOption B:%b Use the -f flag when starting:\n' "$GREEN" "$RESET"
+  printf '    %bdocker compose -f prod.yaml -f odooclaw.yaml up -d%b\n\n' "$BOLD" "$RESET"
 }
 
 # ============================================================================
@@ -642,59 +916,64 @@ phase_post_install() {
   separator "Phase 7/7: Post-install steps"
 
   echo ""
-  printf "${BOLD}${GREEN}Installation complete!${RESET}\n\n"
-  printf "${BOLD}Follow these steps to finish setup:${RESET}\n\n"
+  printf '%b%bInstallation complete!%b\n\n' "$BOLD" "$GREEN" "$RESET"
+  printf '%bFollow these steps to finish setup:%b\n\n' "$BOLD" "$RESET"
 
-  printf "  ${BOLD}1. Build and start the services:${RESET}\n"
-  printf "     docker compose -f prod.yaml -f odooclaw.yaml build\n"
-  printf "     docker compose -f prod.yaml -f odooclaw.yaml up -d\n\n"
+  printf '  %b1. Build and start the services:%b\n' "$BOLD" "$RESET"
+  printf '     docker compose -f prod.yaml -f odooclaw.yaml build\n'
+  printf '     docker compose -f prod.yaml -f odooclaw.yaml up -d\n\n'
 
-  printf "  ${BOLD}2. In Odoo, install the module:${RESET}\n"
+  printf '  %b2. In Odoo, install the module:%b\n' "$BOLD" "$RESET"
   printf "     Go to Apps -> search 'OdooClaw' -> Install\n\n"
 
-  printf "  ${BOLD}3. Configure the webhook in Odoo:${RESET}\n"
-  printf "     Go to Settings -> Technical -> Parameters -> System Parameters\n"
-  printf "     Create: ${BOLD}odooclaw.webhook_url${RESET} = ${BOLD}http://odooclaw:18790/webhook/odoo${RESET}\n\n"
+  printf '  %b3. Configure the webhook in Odoo:%b\n' "$BOLD" "$RESET"
+  printf '     Go to Settings -> Technical -> Parameters -> System Parameters\n'
+  printf '     Create: %bodooclaw.webhook_url%b = %bhttp://odooclaw:18790/webhook/odoo%b\n\n' "$BOLD" "$RESET" "$BOLD" "$RESET"
 
-  printf "  ${BOLD}4. Test in Odoo Discuss:${RESET}\n"
-  printf "     Open a conversation and type ${BOLD}@OdooClaw hello${RESET}\n\n"
+  printf '  %b4. Test in Odoo Discuss:%b\n' "$BOLD" "$RESET"
+  printf '     Open a conversation and type %b@OdooClaw hello%b\n\n' "$BOLD" "$RESET"
 
   if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
-    printf "  ${BOLD}5. Browser Extension (optional):${RESET}\n"
-    printf "     Load the extension from: ${BOLD}odooclaw/browser_extension/${RESET}\n"
-    printf "     Open extension settings and set:\n"
-    printf "       URL:   ${BOLD}http://127.0.0.1:8765${RESET}\n"
-    printf "       Token: ${BOLD}${BC_TOKEN}${RESET}\n\n"
-    printf "     If the Browser Copilot is behind a reverse proxy,\n"
-    printf "     use your public URL instead (e.g. https://your-vps.com:8765).\n\n"
+    printf '  %b5. Browser Extension (optional):%b\n' "$BOLD" "$RESET"
+    printf '     Load the extension from: %bodooclaw/browser_extension/%b\n' "$BOLD" "$RESET"
+    printf '     Open extension settings and set:\n'
+    printf '       URL:   http://127.0.0.1:8765\n'
+    printf '       Token: %b%s%b\n\n' "$BOLD" "$BC_TOKEN" "$RESET"
+    printf '     If the Browser Copilot is behind a reverse proxy,\n'
+    printf '     use your public URL instead (e.g. https://your-vps.com:8765).\n\n'
   fi
 
-  printf "  ${BOLD}Files created:${RESET}\n"
-  printf "     odooclaw/                    - Gateway source (build context)\n"
-  printf "     odooclaw/config/config.json   - Agent configuration\n"
-  printf "     odooclaw.yaml                 - Docker Compose services\n"
-  printf "     .docker/odoo.env              - Environment variables (secrets)\n"
-  if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
-    printf "     odoo/custom/src/private/mail_bot_odooclaw/ - Odoo module\n\n"
-  else
-    printf "\n"
-  fi
+  printf '  %bFiles created:%b\n' "$BOLD" "$RESET"
+  printf '     odooclaw/                    - Gateway source (build context)\n'
+  printf '     odooclaw/config/config.json   - Agent configuration\n'
+  printf '     odooclaw.yaml                 - Docker Compose services\n'
+  printf '     .docker/odoo.env              - Environment variables (secrets)\n'
+  printf '     odoo/custom/src/private/mail_bot_odooclaw/ - Odoo module\n'
+  printf '     odoo/custom/src/private/odooclaw_mcp/      - Odoo module dependency\n\n'
 
-  printf "  ${BOLD}Documentation:${RESET}\n"
-  printf "     https://github.com/nicolasramos/odooclaw/tree/main/odooclaw/docs\n\n"
+  printf '  %bDocumentation:%b\n' "$BOLD" "$RESET"
+  printf '     https://github.com/nicolasramos/odooclaw/tree/main/odooclaw/docs\n\n'
 
-  printf "${YELLOW}WARNING: .docker/odoo.env contains secrets. Do NOT commit it to git.${RESET}\n"
+  printf '%bWARNING: .docker/odoo.env contains secrets. Do NOT commit it to git.%b\n' "$YELLOW" "$RESET"
 }
 
 # ============================================================================
 # Main
 # ============================================================================
 main() {
-  printf "\n${BOLD}OdooClaw Doodba Installer v${SCRIPT_VERSION}${RESET}\n"
-  printf "${BOLD}https://github.com/nicolasramos/odooclaw${RESET}\n\n"
+  parse_args "$@"
+
+  printf '\n%bOdooClaw Doodba Installer v%s%b\n' "$BOLD" "$SCRIPT_VERSION" "$RESET"
+  printf '%bhttps://github.com/nicolasramos/odooclaw%b\n\n' "$BOLD" "$RESET"
 
   phase_prerequisites
   phase_detect_version
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    phase_dry_run_plan
+    return 0
+  fi
+
   phase_clone_and_copy
   phase_configure
   phase_generate_configs
@@ -702,4 +981,8 @@ main() {
   phase_post_install
 }
 
-main "$@"
+# Run main only when executed directly, so that the test harness can source
+# this file and unit-test individual functions (NRA-6291 AC3).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi
