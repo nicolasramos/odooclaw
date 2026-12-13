@@ -1,0 +1,493 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# test_installers.sh — test harness for the OdooClaw installers (NRA-6291)
+#
+# Covers the acceptance criteria that can be checked without a live Odoo:
+#   AC1  CLI contract: --help / --version / unknown flag exit codes
+#   AC2  --dry-run creates and modifies nothing
+#   AC3  compose-include integration is idempotent (unit level)
+#   AC11 mutation self-check: this harness must go RED when a script is
+#        broken on purpose (a test that cannot fail protects nothing)
+#   AC12 negative paths fail readably with a non-zero exit code
+#
+# Usage:
+#   bash scripts/tests/test_installers.sh
+#
+# Override targets (used by the mutation self-check and by CI):
+#   DOODBA_SCRIPT=/path/to/install_doodba.sh
+#   NATIVE_SCRIPT=/path/to/install_native.sh
+#
+# No external runtime is required: bash + coreutils only.
+# ---------------------------------------------------------------------------
+set -u
+
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+DOODBA_SCRIPT="${DOODBA_SCRIPT:-$REPO_ROOT/scripts/install_doodba.sh}"
+NATIVE_SCRIPT="${NATIVE_SCRIPT:-$REPO_ROOT/scripts/install_native.sh}"
+
+PASS_COUNT=0
+FAIL_COUNT=0
+
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/odooclaw-installer-tests.XXXXXX")"
+# shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
+cleanup() { rm -rf "$TMP_ROOT"; }
+trap cleanup EXIT
+
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok   %s\n' "$1"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'FAIL %s\n     %s\n' "$1" "$2"; }
+
+# Snapshot a directory tree: file list + checksum of every file (POSIX cksum,
+# available on macOS and Linux). Used to prove --dry-run writes nothing.
+snapshot() {
+  find "$1" -type f -print 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s %s\n' "$f" "$(cksum < "$f" | awk '{print $1}')"
+  done
+}
+
+script_version() {
+  # Extract SCRIPT_VERSION="x.y.z" from a script file.
+  grep -m1 'SCRIPT_VERSION=' "$1" | sed -E 's/.*SCRIPT_VERSION="?([0-9][0-9.]*)"?.*/\1/'
+}
+
+file_mode() {
+  # GNU stat first (CI), then BSD stat (macOS developer machines).
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+
+# --- fake Doodba project ---------------------------------------------------
+make_fake_doodba_project() {
+  local dir="$1" ver="${2:-18.0}"
+  mkdir -p "$dir/odoo/custom/src/$ver"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$dir/devel.yaml"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$dir/prod.yaml"
+  printf '%s' "$dir"
+}
+
+# ============================================================================
+# AC1 — CLI contract (both installers)
+# ============================================================================
+test_cli_contract() {
+  local name="$1" script="$2"
+  local scratch ver out rc
+
+  [ -f "$script" ] || { fail "$name: script missing" "$script not found"; return; }
+  ver="$(script_version "$script")"
+  [ -n "$ver" ] || { fail "$name: SCRIPT_VERSION" "cannot extract version from $script"; return; }
+
+  # --help exits 0, prints usage, touches nothing
+  scratch="$TMP_ROOT/$name-help"
+  mkdir -p "$scratch"
+  ( cd "$scratch" && bash "$script" --help > out.txt 2>&1 ); rc=$?
+  if [ "$rc" -eq 0 ] && grep -qi 'usage' "$scratch/out.txt"; then
+    pass "$name: --help exits 0 and prints usage"
+  else
+    fail "$name: --help exits 0 and prints usage" "rc=$rc output=$(head -c 200 "$scratch/out.txt" 2>/dev/null)"
+  fi
+  local after; after="$(snapshot "$scratch")"
+  local before; before="$(printf '%s out.txt %s\n' "$scratch/out.txt" "$(cksum < "$scratch/out.txt" | awk '{print $1}')")"
+  # out.txt is the only file; nothing else may exist
+  if [ "$(printf '%s\n' "$after" | wc -l | tr -d ' ')" = "1" ]; then
+    pass "$name: --help touched nothing else"
+  else
+    fail "$name: --help touched nothing else" "$after"
+  fi
+
+  # --version exits 0 and prints the script version
+  out="$(bash "$script" --version 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "$ver"; then
+    pass "$name: --version exits 0 and prints $ver"
+  else
+    fail "$name: --version exits 0 and prints $ver" "rc=$rc out=$out"
+  fi
+
+  # unknown flag exits non-zero and prints usage
+  out="$(bash "$script" --definitely-not-a-flag 2>&1)"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -qi 'usage\|unknown'; then
+    pass "$name: unknown flag exits $rc with usage"
+  else
+    fail "$name: unknown flag exits non-zero with usage" "rc=$rc out=$(printf '%s' "$out" | head -c 200)"
+  fi
+
+  # --version with a value selects the target Odoo version (T4 notation)
+  # and is accepted together with --dry-run in a valid context.
+  scratch="$TMP_ROOT/$name-versionarg"
+  mkdir -p "$scratch"
+  if [ "$name" = "install_doodba" ]; then
+    make_fake_doodba_project "$scratch/project" "18.0" >/dev/null
+    scratch="$scratch/project"
+  fi
+  ( cd "$scratch" && bash "$script" --version 18.0 --dry-run --yes > out2.txt 2>&1 ); rc=$?
+  if [ "$rc" -eq 0 ]; then
+    pass "$name: --version 18.0 --dry-run --yes exits 0"
+  else
+    fail "$name: --version 18.0 --dry-run --yes exits 0" "rc=$rc out=$(tail -c 300 "$scratch/out2.txt" 2>/dev/null)"
+  fi
+}
+
+# ============================================================================
+# AC2 — --dry-run writes nothing
+# ============================================================================
+test_dry_run_no_write() {
+  local name="$1" script="$2" scratch before after rc
+  scratch="$TMP_ROOT/$name-dryrun"
+  mkdir -p "$scratch"
+
+  if [ "$name" = "install_doodba" ]; then
+    make_fake_doodba_project "$scratch/project" "18.0" >/dev/null
+    scratch="$scratch/project"
+    before="$(snapshot "$scratch")"
+    ( cd "$scratch" && bash "$script" --dry-run --yes --odoo-version 18.0 > dry.txt 2>&1 ); rc=$?
+    after="$(snapshot "$scratch")"
+    # dry.txt is created by the test itself; compare excluding it
+    local filtered_after; filtered_after="$(printf '%s\n' "$after" | grep -v '/dry.txt' || true)"
+    if [ "$rc" -eq 0 ] && [ "$filtered_after" = "$before" ]; then
+      pass "$name: --dry-run exits 0 and writes nothing"
+    else
+      fail "$name: --dry-run exits 0 and writes nothing" "rc=$rc diff before/after differs"
+    fi
+  else
+    # native: fake odoo.conf + addons dir
+    printf 'addons_path = /srv/odoo/addons\nxmlrpc_interface = False\n' > "$scratch/odoo.conf"
+    mkdir -p "$scratch/addons"
+    before="$(snapshot "$scratch")"
+    ( cd "$scratch" && bash "$script" --dry-run --yes --odoo-version 18.0 \
+        --odoo-conf "$scratch/odoo.conf" --addons-dir "$scratch/addons" \
+        --gateway-dir "$scratch/gateway" > dry.txt 2>&1 ); rc=$?
+    after="$(snapshot "$scratch")"
+    local filtered_after; filtered_after="$(printf '%s\n' "$after" | grep -v '/dry.txt' || true)"
+    if [ "$rc" -eq 0 ] && [ "$filtered_after" = "$before" ]; then
+      pass "$name: --dry-run exits 0 and writes nothing"
+    else
+      fail "$name: --dry-run exits 0 and writes nothing" "rc=$rc"
+    fi
+    # D4: dry-run must show the exact addons_path change it would make
+    if grep -q 'addons_path' "$scratch/dry.txt" && grep -q "$scratch/addons" "$scratch/dry.txt"; then
+      pass "$name: --dry-run shows the addons_path diff"
+    else
+      fail "$name: --dry-run shows the addons_path diff" "$(grep -c addons_path "$scratch/dry.txt" 2>/dev/null) mentions"
+    fi
+  fi
+}
+
+# ============================================================================
+# AC12 — negative paths fail readably, exit != 0, no stack trace
+# ============================================================================
+test_negative_paths() {
+  local scratch out rc
+
+  # doodba: --yes outside a Doodba project -> readable [FAIL]
+  scratch="$TMP_ROOT/doodba-outside"
+  mkdir -p "$scratch"
+  out="$( cd "$scratch" && bash "$DOODBA_SCRIPT" --yes --odoo-version 18.0 2>&1 )"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '\[FAIL\]' && printf '%s' "$out" | grep -qi 'doodba'; then
+    pass "install_doodba: outside a Doodba project fails readably"
+  else
+    fail "install_doodba: outside a Doodba project fails readably" "rc=$rc out=$(printf '%s' "$out" | head -c 300)"
+  fi
+
+  # doodba: unsupported version -> readable [FAIL]
+  scratch="$TMP_ROOT/doodba-badver"
+  make_fake_doodba_project "$scratch" "18.0" >/dev/null
+  out="$( cd "$scratch" && bash "$DOODBA_SCRIPT" --yes --odoo-version 15.0 2>&1 )"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '\[FAIL\]' && printf '%s' "$out" | grep -qi 'unsupported\|supported'; then
+    pass "install_doodba: unsupported version fails readably"
+  else
+    fail "install_doodba: unsupported version fails readably" "rc=$rc out=$(printf '%s' "$out" | head -c 300)"
+  fi
+
+  # doodba: docker missing -> readable [FAIL] mentioning docker.
+  # Minimal PATH (only `date`, needed while the script initializes) so
+  # `command -v docker` fails; bash itself is invoked by absolute path.
+  scratch="$TMP_ROOT/doodba-nodocker"
+  make_fake_doodba_project "$scratch" "18.0" >/dev/null
+  mkdir -p "$TMP_ROOT/minbin"
+  ln -sf "$(command -v date)" "$TMP_ROOT/minbin/date"
+  out="$( cd "$scratch" && env PATH="$TMP_ROOT/minbin" "$(command -v bash)" "$DOODBA_SCRIPT" --yes --odoo-version 18.0 2>&1 )"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '\[FAIL\]' && printf '%s' "$out" | grep -qi 'docker'; then
+    pass "install_doodba: missing docker fails readably"
+  else
+    fail "install_doodba: missing docker fails readably" "rc=$rc out=$(printf '%s' "$out" | head -c 300)"
+  fi
+
+  # native: unsupported version -> readable [FAIL]
+  scratch="$TMP_ROOT/native-badver"
+  mkdir -p "$scratch"
+  printf 'addons_path = /srv/odoo/addons\n' > "$scratch/odoo.conf"
+  out="$( cd "$scratch" && bash "$NATIVE_SCRIPT" --yes --odoo-version 15.0 --odoo-conf "$scratch/odoo.conf" 2>&1 )"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '\[FAIL\]' && printf '%s' "$out" | grep -qi 'unsupported\|supported'; then
+    pass "install_native: unsupported version fails readably"
+  else
+    fail "install_native: unsupported version fails readably" "rc=$rc out=$(printf '%s' "$out" | head -c 300)"
+  fi
+
+  # native: --uninstall without a manifest -> readable [FAIL]
+  scratch="$TMP_ROOT/native-nomanifest"
+  mkdir -p "$scratch"
+  out="$( cd "$scratch" && bash "$NATIVE_SCRIPT" --uninstall 2>&1 )"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '\[FAIL\]' && printf '%s' "$out" | grep -qi 'manifest'; then
+    pass "install_native: --uninstall without manifest fails readably"
+  else
+    fail "install_native: --uninstall without manifest fails readably" "rc=$rc out=$(printf '%s' "$out" | head -c 300)"
+  fi
+}
+
+# ============================================================================
+# AC3 — compose include integration is idempotent (unit level)
+# ============================================================================
+test_compose_include_idempotent() {
+  local scratch f count rc
+
+  # Case A: compose file WITHOUT an include: block
+  scratch="$TMP_ROOT/compose-a"
+  mkdir -p "$scratch"
+  f="$scratch/devel.yaml"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$f"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$f"
+    ensure_compose_include_entry "$f"
+  ) >/dev/null 2>&1; rc=$?
+  count="$(grep -c 'odooclaw\.yaml' "$f" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] && [ "$count" = "1" ]; then
+    pass "compose include (no include block): two runs -> exactly one entry"
+  else
+    fail "compose include (no include block): two runs -> exactly one entry" "rc=$rc count=$count"
+  fi
+
+  # Case B: compose file WITH an existing include: list
+  scratch="$TMP_ROOT/compose-b"
+  mkdir -p "$scratch"
+  f="$scratch/prod.yaml"
+  printf 'include:\n  - common.yaml\n\nservices:\n  odoo:\n    image: example/odoo\n' > "$f"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$f"
+    ensure_compose_include_entry "$f"
+  ) >/dev/null 2>&1; rc=$?
+  count="$(grep -c 'odooclaw\.yaml' "$f" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] && [ "$count" = "1" ]; then
+    pass "compose include (existing include list): two runs -> exactly one entry"
+  else
+    fail "compose include (existing include list): two runs -> exactly one entry" "rc=$rc count=$count"
+  fi
+
+  # Case C: second run must not modify the file again (no new backup, same content)
+  scratch="$TMP_ROOT/compose-c"
+  mkdir -p "$scratch"
+  f="$scratch/devel.yaml"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$f"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$f"
+  ) >/dev/null 2>&1
+  before="$(snapshot "$scratch")"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$f"
+  ) >/dev/null 2>&1
+  after="$(snapshot "$scratch")"
+  if [ "$before" = "$after" ]; then
+    pass "compose include: re-run is a no-op (no duplicate, no new backup)"
+  else
+    fail "compose include: re-run is a no-op (no duplicate, no new backup)" "tree changed on re-run"
+  fi
+}
+
+# ============================================================================
+# AC3 (native) — addons_path patching is idempotent (unit level)
+# ============================================================================
+test_native_addons_path_idempotent() {
+  local scratch f out1 out2 rc
+  scratch="$TMP_ROOT/native-addonspath"
+  mkdir -p "$scratch"
+  f="$scratch/odoo.conf"
+  printf 'addons_path = /srv/odoo/addons,/srv/extra\nxmlrpc_interface = False\n' > "$f"
+
+  out1="$(
+    set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    patch_addons_path "$f" "/srv/claude-addons"
+  )" 2>/dev/null; rc=$?
+  out2="$(
+    set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    patch_addons_path "$f" "/srv/claude-addons"
+  )" 2>/dev/null
+
+  local count
+  count="$(grep -c '/srv/claude-addons' "$f" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] && [ "$out1" = "/srv/odoo/addons,/srv/extra,/srv/claude-addons" ] &&
+     [ "$out2" = "$out1" ] && [ "$count" = "1" ] &&
+     grep -q 'xmlrpc_interface = False' "$f"; then
+    pass "native addons_path: two runs -> one entry, rest of conf intact"
+  else
+    fail "native addons_path: two runs -> one entry, rest of conf intact" "rc=$rc count=$count out1=$out1 out2=$out2"
+  fi
+
+  # Re-running with a directory already present must be a no-op.
+  out1="$(
+    set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    patch_addons_path "$f" "/srv/odoo/addons"
+  )" 2>/dev/null
+  if [ "$out1" = "/srv/odoo/addons,/srv/extra,/srv/claude-addons" ]; then
+    pass "native addons_path: existing entry -> unchanged"
+  else
+    fail "native addons_path: existing entry -> unchanged" "out=$out1"
+  fi
+}
+
+# ============================================================================
+# AC7 — --uninstall reverts a recorded installation (unit level)
+# ============================================================================
+test_native_uninstall_reverts() {
+  local scratch rc
+  scratch="$TMP_ROOT/native-uninstall"
+  mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/addons/odooclaw_mcp" "$scratch/gateway"
+  printf 'addons_path = /srv/odoo/addons,/srv/claude-addons\n' > "$scratch/odoo.conf"
+  chmod 640 "$scratch/odoo.conf"  # restoring addons_path must not change the mode
+  printf 'services: {}\n' > "$scratch/odooclaw-native.yaml"
+  printf 'SECRET=1\n' > "$scratch/odooclaw-native.env"
+  cat > "$scratch/.odooclaw-native-install" <<EOF
+MANIFEST_ODOO_CONF="$scratch/odoo.conf"
+MANIFEST_OLD_ADDONS_PATH="/srv/odoo/addons"
+MANIFEST_NEW_ADDONS_PATH="/srv/odoo/addons,/srv/claude-addons"
+MANIFEST_GATEWAY_DIR="$scratch/gateway"
+MANIFEST_MODULES_COPIED="$scratch/addons/mail_bot_odooclaw
+$scratch/addons/odooclaw_mcp"
+EOF
+  ( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    phase_uninstall ) > "$TMP_ROOT/uninstall.out" 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q '^addons_path = /srv/odoo/addons$' "$scratch/odoo.conf" \
+     && [ "$(file_mode "$scratch/odoo.conf")" = "640" ] \
+     && [ ! -d "$scratch/addons/mail_bot_odooclaw" ] \
+     && [ ! -d "$scratch/addons/odooclaw_mcp" ] \
+     && [ ! -f "$scratch/odooclaw-native.yaml" ] \
+     && [ ! -f "$scratch/odooclaw-native.env" ] \
+     && [ ! -f "$scratch/.odooclaw-native-install" ] \
+     && [ -d "$scratch/gateway" ]; then
+    pass "native --uninstall: conf restored, modules + generated files removed, gateway kept"
+  else
+    # shellcheck disable=SC2012  # diagnostic message only; ls output is informational
+    fail "native --uninstall: conf restored, modules + generated files removed, gateway kept" \
+      "rc=$rc conf=$(grep -m1 addons_path "$scratch/odoo.conf" 2>/dev/null) mods=[$(ls "$scratch/addons" 2>/dev/null | tr '\n' ' ')] out=$(tail -c 200 "$TMP_ROOT/uninstall.out")"
+  fi
+}
+
+# ============================================================================
+# AC13 — a patched file keeps its mode and owner (regression: mktemp + mv
+# turned a 0640 odoo.conf into 0600 root:root, so Odoo could not read its own
+# configuration after the post-install restart)
+# ============================================================================
+test_patch_preserves_mode() {
+  local scratch conf before after
+
+  scratch="$TMP_ROOT/perm-native"
+  mkdir -p "$scratch"
+  conf="$scratch/odoo.conf"
+  printf 'addons_path = /srv/odoo/addons\n' > "$conf"
+  chmod 640 "$conf"
+  before="$(file_mode "$conf")"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    patch_addons_path "$conf" "/srv/claude-addons" >/dev/null
+  ) 2>/dev/null
+  after="$(file_mode "$conf")"
+  if [ "$before" = "640" ] && [ "$before" = "$after" ] &&
+     grep -q '^addons_path = /srv/odoo/addons,/srv/claude-addons$' "$conf"; then
+    pass "native addons_path: patching keeps the file mode ($before)"
+  else
+    fail "native addons_path: patching keeps the file mode" "before=$before after=$after"
+  fi
+
+  scratch="$TMP_ROOT/perm-doodba"
+  mkdir -p "$scratch"
+  conf="$scratch/devel.yaml"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$conf"
+  chmod 644 "$conf"
+  before="$(file_mode "$conf")"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$conf" >/dev/null
+  ) 2>/dev/null
+  after="$(file_mode "$conf")"
+  if [ "$before" = "644" ] && [ "$before" = "$after" ] &&
+     grep -q -- '- odooclaw.yaml' "$conf"; then
+    pass "doodba compose include: patching keeps the file mode ($before)"
+  else
+    fail "doodba compose include: patching keeps the file mode" "before=$before after=$after"
+  fi
+}
+
+# ============================================================================
+# AC11 — mutation self-check: the harness must detect a broken script
+# ============================================================================
+test_mutation_self_check() {
+  local name="$1" script="$2" broken out
+  broken="$TMP_ROOT/mutated-$(basename "$script")"
+  # Break the --help handling on purpose: rename the case branch so --help
+  # falls into the unknown-option path (exit != 0).
+  if ! sed 's/--help|-h)/--help-renamed)/' "$script" > "$broken"; then
+    fail "$name: mutation self-check" "could not create mutated copy"
+    return
+  fi
+  if grep -q -- '--help-renamed)' "$broken"; then
+    : # mutation applied
+  else
+    fail "$name: mutation self-check" "mutation pattern '--help|-h)' not found in $script — harness assumption broken"
+    return
+  fi
+  out="$(bash "$broken" --help 2>&1)"; local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass "$name: mutation detected (broken --help exits $rc)"
+  else
+    fail "$name: mutation detected" "broken copy still exits 0 on --help — harness cannot fail"
+  fi
+}
+
+# ============================================================================
+# Run everything
+# ============================================================================
+echo "== OdooClaw installer test harness =="
+echo "doodba: $DOODBA_SCRIPT"
+echo "native: $NATIVE_SCRIPT"
+echo
+
+test_cli_contract "install_doodba" "$DOODBA_SCRIPT"
+test_cli_contract "install_native" "$NATIVE_SCRIPT"
+test_dry_run_no_write "install_doodba" "$DOODBA_SCRIPT"
+test_dry_run_no_write "install_native" "$NATIVE_SCRIPT"
+test_negative_paths
+test_compose_include_idempotent
+test_native_addons_path_idempotent
+test_native_uninstall_reverts
+test_patch_preserves_mode
+test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
+test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
+
+echo
+echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
+if [ "$FAIL_COUNT" -gt 0 ]; then
+  echo "RESULT: RED"
+  exit 1
+fi
+echo "RESULT: GREEN ($PASS_COUNT tests)"
+exit 0

@@ -469,6 +469,37 @@ wrong is not a test.
 
 ### Installation in Odoo
 
+Two automated routes, both in [`scripts/`](scripts/) and fully documented in
+the **[Installation Guide](odooclaw/docs/INSTALL_GUIDE.md)** (env vars,
+troubleshooting, uninstall):
+
+**Route A — existing Doodba stack** (run from the Doodba project root):
+
+```bash
+bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_doodba.sh) \
+  --yes --odoo-version 18.0
+```
+
+**Route B — existing native Odoo** (non-Doodba; patches `addons_path` with a
+timestamped backup, generates the gateway compose file, never restarts your
+Odoo, and is reversible with `--uninstall`):
+
+```bash
+bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_native.sh) \
+  --yes --odoo-version 18.0 --odoo-conf /etc/odoo/odoo.conf
+```
+
+Both scripts support `--help`, `--version`, `--dry-run` and `--yes`, and
+target Odoo **16.0 / 17.0 / 18.0 / 19.0** (they clone the matching
+`odoo-addons` branch). Measured on fresh dedicated databases (2026-12-13):
+16.0 ✅, 17.0 ✅, 18.0 ✅ and 19.0 ✅ install cleanly. 18.0 needed an upstream
+fix in `odooclaw_mcp@18.0` (declared dependencies, tracked as NRA-6302 and
+fixed in `odoo-addons#101`); the fresh-database install was re-measured after
+that fix. The exact measured matrix lives in the
+[Installation Guide](odooclaw/docs/INSTALL_GUIDE.md).
+
+Manual route (no script):
+
 1. Spin up your Odoo environment (for instance, using Doodba).
 2. Get the `mail_bot_odooclaw` module:
    - Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16.0`, `17.0`, `18.0` or `19.0`) and add it to your addons path.
@@ -875,6 +906,7 @@ For an in-depth look at the architecture, please refer to the [Design Documentat
 Guides for running and extending OdooClaw locally:
 
 - **[Local Setup](odooclaw/docs/LOCAL_SETUP.md)** — one-shot installer: llama.cpp (Linux) / oMLX (Apple), model download from HuggingFace, gateway config, n-gram speculative flags.
+- **[Installation Guide](odooclaw/docs/INSTALL_GUIDE.md)** — Odoo module installers (`install_doodba.sh` / `install_native.sh`): measured 16–19 support matrix, env vars, dry-run, uninstall, troubleshooting.
 - **[Channels](odooclaw/docs/CHANNELS.md)** — Telegram, Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ, OneBot and the Odoo channel: credentials, `allow_from`, group triggers.
 - **[Command Reference](odooclaw/docs/COMMANDS.md)** — every subcommand and flag: gateway, agent, cron, knowledge, skills, session, auth, onboard, migrate.
 - **[Operations](odooclaw/docs/OPERATIONS.md)** — start, stop, systemd, Docker, health endpoints, safe update and backup.

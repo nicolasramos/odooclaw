@@ -207,7 +207,11 @@ if [[ "$SKIP_RUNTIME" == "0" ]]; then
     linux-llamacpp|linux-arm64|windows-wsl|macos-intel)
       LLAMA_SERVER="$MODELS_DIR/llama.cpp/build/bin/llama-server"
       # Chat model (tool calling)
-      if ! curl -s --max-time 2 "http://127.0.0.1:${CHAT_PORT}/health" | grep -q '"ok"'; then
+      # Capture first, then match with a here-string: under pipefail,
+      # `curl | grep -q` races (grep -q exits early -> curl gets SIGPIPE ->
+      # pipeline exit code is ambiguous). shellcheck SC2337.
+      CHAT_HEALTH="$(curl -s --max-time 2 "http://127.0.0.1:${CHAT_PORT}/health" || true)"
+      if ! grep -q '"ok"' <<< "$CHAT_HEALTH"; then
         nohup "$LLAMA_SERVER" \
           -m "$MODELS_DIR/$CHAT_GGUF" \
           --host 127.0.0.1 --port "$CHAT_PORT" -c "$CTX_SIZE" --parallel 1 -t "$THREADS" \
@@ -218,7 +222,8 @@ if [[ "$SKIP_RUNTIME" == "0" ]]; then
         echo "   chat server already running on :${CHAT_PORT}"
       fi
       # Vision model (invoice OCR)
-      if ! curl -s --max-time 2 "http://127.0.0.1:${VISION_PORT}/health" | grep -q '"ok"'; then
+      VISION_HEALTH="$(curl -s --max-time 2 "http://127.0.0.1:${VISION_PORT}/health" || true)"
+      if ! grep -q '"ok"' <<< "$VISION_HEALTH"; then
         nohup "$LLAMA_SERVER" \
           -m "$MODELS_DIR/$VISION_GGUF" \
           --mmproj "$MODELS_DIR/$VISION_MMPROJ" \
