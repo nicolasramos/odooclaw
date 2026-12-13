@@ -49,6 +49,11 @@ script_version() {
   grep -m1 'SCRIPT_VERSION=' "$1" | sed -E 's/.*SCRIPT_VERSION="?([0-9][0-9.]*)"?.*/\1/'
 }
 
+file_mode() {
+  # GNU stat first (CI), then BSD stat (macOS developer machines).
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+
 # --- fake Doodba project ---------------------------------------------------
 make_fake_doodba_project() {
   local dir="$1" ver="${2:-18.0}"
@@ -351,6 +356,7 @@ test_native_uninstall_reverts() {
   scratch="$TMP_ROOT/native-uninstall"
   mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/addons/odooclaw_mcp" "$scratch/gateway"
   printf 'addons_path = /srv/odoo/addons,/srv/claude-addons\n' > "$scratch/odoo.conf"
+  chmod 640 "$scratch/odoo.conf"  # restoring addons_path must not change the mode
   printf 'services: {}\n' > "$scratch/odooclaw-native.yaml"
   printf 'SECRET=1\n' > "$scratch/odooclaw-native.env"
   cat > "$scratch/.odooclaw-native-install" <<EOF
@@ -367,6 +373,7 @@ EOF
     phase_uninstall ) > "$TMP_ROOT/uninstall.out" 2>&1; rc=$?
   if [ "$rc" -eq 0 ] \
      && grep -q '^addons_path = /srv/odoo/addons$' "$scratch/odoo.conf" \
+     && [ "$(file_mode "$scratch/odoo.conf")" = "640" ] \
      && [ ! -d "$scratch/addons/mail_bot_odooclaw" ] \
      && [ ! -d "$scratch/addons/odooclaw_mcp" ] \
      && [ ! -f "$scratch/odooclaw-native.yaml" ] \
@@ -378,6 +385,55 @@ EOF
     # shellcheck disable=SC2012  # diagnostic message only; ls output is informational
     fail "native --uninstall: conf restored, modules + generated files removed, gateway kept" \
       "rc=$rc conf=$(grep -m1 addons_path "$scratch/odoo.conf" 2>/dev/null) mods=[$(ls "$scratch/addons" 2>/dev/null | tr '\n' ' ')] out=$(tail -c 200 "$TMP_ROOT/uninstall.out")"
+  fi
+}
+
+# ============================================================================
+# AC13 — a patched file keeps its mode and owner (regression: mktemp + mv
+# turned a 0640 odoo.conf into 0600 root:root, so Odoo could not read its own
+# configuration after the post-install restart)
+# ============================================================================
+test_patch_preserves_mode() {
+  local scratch conf before after
+
+  scratch="$TMP_ROOT/perm-native"
+  mkdir -p "$scratch"
+  conf="$scratch/odoo.conf"
+  printf 'addons_path = /srv/odoo/addons\n' > "$conf"
+  chmod 640 "$conf"
+  before="$(file_mode "$conf")"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    patch_addons_path "$conf" "/srv/claude-addons" >/dev/null
+  ) 2>/dev/null
+  after="$(file_mode "$conf")"
+  if [ "$before" = "640" ] && [ "$before" = "$after" ] &&
+     grep -q '^addons_path = /srv/odoo/addons,/srv/claude-addons$' "$conf"; then
+    pass "native addons_path: patching keeps the file mode ($before)"
+  else
+    fail "native addons_path: patching keeps the file mode" "before=$before after=$after"
+  fi
+
+  scratch="$TMP_ROOT/perm-doodba"
+  mkdir -p "$scratch"
+  conf="$scratch/devel.yaml"
+  printf 'services:\n  odoo:\n    image: example/odoo\n' > "$conf"
+  chmod 644 "$conf"
+  before="$(file_mode "$conf")"
+  (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    ensure_compose_include_entry "$conf" >/dev/null
+  ) 2>/dev/null
+  after="$(file_mode "$conf")"
+  if [ "$before" = "644" ] && [ "$before" = "$after" ] &&
+     grep -q -- '- odooclaw.yaml' "$conf"; then
+    pass "doodba compose include: patching keeps the file mode ($before)"
+  else
+    fail "doodba compose include: patching keeps the file mode" "before=$before after=$after"
   fi
 }
 
@@ -423,6 +479,7 @@ test_negative_paths
 test_compose_include_idempotent
 test_native_addons_path_idempotent
 test_native_uninstall_reverts
+test_patch_preserves_mode
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 

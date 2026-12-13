@@ -492,10 +492,11 @@ bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scr
 Both scripts support `--help`, `--version`, `--dry-run` and `--yes`, and
 target Odoo **16.0 / 17.0 / 18.0 / 19.0** (they clone the matching
 `odoo-addons` branch). Measured on fresh dedicated databases (2026-12-13):
-16.0 ✅, 17.0 ✅ and 19.0 ✅ install cleanly; **18.0 ⚠️** — the installers
-work, but module installation on a clean database is blocked by an upstream
-defect in `odooclaw_mcp@18.0` (tracked with full trace as NRA-6302). The
-exact measured matrix lives in the [Installation Guide](odooclaw/docs/INSTALL_GUIDE.md).
+16.0 ✅, 17.0 ✅, 18.0 ✅ and 19.0 ✅ install cleanly. 18.0 needed an upstream
+fix in `odooclaw_mcp@18.0` (declared dependencies, tracked as NRA-6302 and
+fixed in `odoo-addons#101`); the fresh-database install was re-measured after
+that fix. The exact measured matrix lives in the
+[Installation Guide](odooclaw/docs/INSTALL_GUIDE.md).
 
 Manual route (no script):
 

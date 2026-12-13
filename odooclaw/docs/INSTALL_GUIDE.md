@@ -18,7 +18,8 @@ Both automatic installers:
   `--dry-run` (plan only, writes nothing);
 - take secrets from the environment in `--yes` mode and fail readably
   (no prompt, no half-written config) when a secret is missing;
-- back up every file they touch (timestamped `.bak.<epoch>`).
+- back up every configuration file they patch (timestamped `.bak.<epoch>`)
+  and keep its mode and owner.
 
 ## Version support (measured, not claimed)
 
@@ -29,7 +30,7 @@ Measured 2026-12-13 on mini-7192 (192.168.1.21) with fresh dedicated databases
 |------|--------------------------|------------------|------------------|
 | 16.0 | 16.0.1.9.0 | ✅ installed | ✅ installed \* |
 | 17.0 | 17.0.1.9.0 | ✅ installed | ✅ installed \* |
-| 18.0 | 18.0.1.9.1 | ⚠️ installer OK, module install blocked \*\* | ⚠️ installer + `--uninstall` OK, module install blocked \*\* |
+| 18.0 | 18.0.1.10.0 | ✅ installed | ✅ installed \*\* |
 | 19.0 | 19.0.1.9.0 | ✅ installed | ✅ installed \* |
 
 \* Route B on 16/17/19: the installer mechanics (module copy, `addons_path`
@@ -40,14 +41,21 @@ Odoo 16/17/19 databases was verified on the Nov-28 lab (containers
 `oc16-pg`/`oc17-pg`/`oc19-pg`, re-queried 2026-12-13: `installed`
 16.0.1.9.0 / 17.0.1.9.0 / 19.0.1.9.0).
 
-\*\* 18.0 is blocked by an **upstream defect in `odooclaw_mcp@18.0`**, not by
-the installers: its `data/odooclaw_mcp_tools.xml` references `sale`,
-`purchase`, `account` and `product` model xmlids while the manifest declares
-`depends: ['base', 'web']`, so a clean-database install fails with
-`ValueError: External ID not found in the system: sale.model_sale_order`.
-Full trace and a simulation proof (removing the 8 non-core records → clean
-install succeeds) are filed as **NRA-6302**. The 16/17/19 branches have no
-`data/` directory and are unaffected.
+\*\* 18.0 was blocked by an **upstream defect in `odooclaw_mcp@18.0`**, not by
+the installers: its `data/odooclaw_mcp_tools.xml` referenced `sale`,
+`purchase`, `account` and `product` model xmlids while the manifest declared
+`depends: ['base', 'web']`, so a clean-database install failed with
+`ValueError: External ID not found in the system: sale.model_sale_order`
+(NRA-6302). Fixed in
+[odoo-addons#101](https://github.com/nicolasramos/odoo-addons/pull/101),
+merged 2026-12-13, and re-measured here the same day on a fresh dedicated
+database (`nra6302_18`, `--without-demo=all`): install exit 0,
+`mail_bot_odooclaw 18.0.1.10.0` and `odooclaw_mcp 18.0.1.0.0` in state
+`installed`, the five catalogue tools present and active. Route B on 18.0
+keeps its own measurement from 2026-12-12 (installer and `--uninstall` exit 0);
+what changed is the module install, which is identical for both routes. The
+defect class is now refused statically by the addons repository on 18.0, 19.0
+and 20.0 (odoo-addons#102, #103, #104).
 
 > The **Doodba template** repo ([`odooclaw-doodba`](https://github.com/nicolasramos/odooclaw-doodba))
 > ships branches 16.0 / 17.0 / 18.0. The template branch for 19.0 is tracked

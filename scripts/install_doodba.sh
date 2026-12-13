@@ -278,7 +278,10 @@ ensure_compose_include_entry() {
     } > "$tmp_file"
   fi
 
-  mv "$tmp_file" "$compose_target"
+  # See patch_addons_path in install_native.sh: writing in place keeps the
+  # compose file's mode and owner instead of adopting mktemp's 0600.
+  cat "$tmp_file" > "$compose_target"
+  rm -f "$tmp_file"
   ok "Updated ${compose_target} with include: odooclaw.yaml (backup: ${backup_file})"
 }
 

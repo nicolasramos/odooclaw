@@ -315,7 +315,12 @@ patch_addons_path() {
     }
     { print }
   ' "$conf_file" > "$tmp"
-  mv "$tmp" "$conf_file"
+  # Write into the existing file instead of replacing it. `mv` would install the
+  # temporary file together with its mode, so a 0640 odoo.conf touched as root
+  # comes back as 0600 root:root and the Odoo service can no longer read it on
+  # the next restart. Truncating in place keeps mode, owner and SELinux context.
+  cat "$tmp" > "$conf_file"
+  rm -f "$tmp"
   printf '%s\n' "$new"
 }
 
@@ -345,7 +350,9 @@ phase_uninstall() {
         }
         { print }
       ' "$MANIFEST_ODOO_CONF" > "$tmp"
-      mv "$tmp" "$MANIFEST_ODOO_CONF"
+      # Same reason as in patch_addons_path: keep the file's mode and owner.
+      cat "$tmp" > "$MANIFEST_ODOO_CONF"
+      rm -f "$tmp"
       ok "Restored addons_path in ${MANIFEST_ODOO_CONF}"
       reverted_conf=1
     else
