@@ -154,3 +154,21 @@ jobs:
             echo "::error::'make generate' produced a different tree than the committed one."
             exit 1
           }
+
+  # NRA-6291: the installers had zero protection — no shellcheck, no tests.
+  # This job lints every shell script and runs the installer harness, which
+  # covers the CLI contract (--help/--version/unknown flag), --dry-run
+  # non-writing, idempotency of the compose/addons_path patches, readable
+  # failures on negative paths, and a mutation self-check proving the
+  # harness goes RED when a script is broken on purpose.
+  shellcheck-installers:
+    name: shellcheck + installer harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: shellcheck (all shell scripts)
+        run: shellcheck -x scripts/*.sh scripts/tests/*.sh
+
+      - name: Installer test harness
+        run: bash scripts/tests/test_installers.sh
