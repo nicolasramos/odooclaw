@@ -354,13 +354,17 @@ phase_uninstall() {
     fi
   fi
 
+  # Newline-separated absolute paths recorded at install time.
   local mod
-  for mod in ${MANIFEST_MODULES_COPIED:-}; do
+  while IFS= read -r mod; do
+    [ -n "$mod" ] || continue
     if [ -d "$mod" ]; then
       rm -rf "$mod"
       ok "Removed copied module directory: $mod"
+    else
+      warn "Module directory not found (already removed?): $mod"
     fi
-  done
+  done <<< "${MANIFEST_MODULES_COPIED:-}"
 
   local f
   for f in "$COMPOSE_FILE" "$ENV_FILE"; do
@@ -563,6 +567,10 @@ PYEOF
     log "Additional in-repo dependencies detected: $extra_deps"
   fi
 
+  # Absolute paths of everything copied, one per line — the manifest and
+  # --uninstall iterate this list verbatim (measured on 2026-12-13: storing
+  # comma-joined bare names made --uninstall skip the module removal).
+  COPIED_PATHS=""
   local mod src dest
   for mod in $COPIED_MODULES; do
     src="$ADDONS_TEMP_REPO/$mod"
@@ -573,6 +581,8 @@ PYEOF
       rm -rf "$dest"
     fi
     cp -R "$src" "$dest"
+    COPIED_PATHS="${COPIED_PATHS}${dest}
+"
     ok "Installed module: ${dest}"
   done
 
@@ -699,7 +709,7 @@ COMPOSEEOF
     echo "MANIFEST_NEW_ADDONS_PATH=\"${new_path}\""
     echo "MANIFEST_ADDONS_DIR=\"${ADDONS_DIR_ABS}\""
     echo "MANIFEST_GATEWAY_DIR=\"${GATEWAY_DIR}\""
-    echo "MANIFEST_MODULES_COPIED=\"$(echo "$COPIED_MODULES" | tr ' ' ',')\""
+    printf 'MANIFEST_MODULES_COPIED="%s"\n' "$COPIED_PATHS"
     echo "MANIFEST_CREATED_FILES=\"${COMPOSE_FILE},${ENV_FILE}\""
   } > "$MANIFEST_FILE"
   ok "Install manifest written to ${MANIFEST_FILE} (used by --uninstall)"

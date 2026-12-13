@@ -344,6 +344,44 @@ test_native_addons_path_idempotent() {
 }
 
 # ============================================================================
+# AC7 — --uninstall reverts a recorded installation (unit level)
+# ============================================================================
+test_native_uninstall_reverts() {
+  local scratch rc
+  scratch="$TMP_ROOT/native-uninstall"
+  mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/addons/odooclaw_mcp" "$scratch/gateway"
+  printf 'addons_path = /srv/odoo/addons,/srv/claude-addons\n' > "$scratch/odoo.conf"
+  printf 'services: {}\n' > "$scratch/odooclaw-native.yaml"
+  printf 'SECRET=1\n' > "$scratch/odooclaw-native.env"
+  cat > "$scratch/.odooclaw-native-install" <<EOF
+MANIFEST_ODOO_CONF="$scratch/odoo.conf"
+MANIFEST_OLD_ADDONS_PATH="/srv/odoo/addons"
+MANIFEST_NEW_ADDONS_PATH="/srv/odoo/addons,/srv/claude-addons"
+MANIFEST_GATEWAY_DIR="$scratch/gateway"
+MANIFEST_MODULES_COPIED="$scratch/addons/mail_bot_odooclaw
+$scratch/addons/odooclaw_mcp"
+EOF
+  ( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    phase_uninstall ) > "$TMP_ROOT/uninstall.out" 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q '^addons_path = /srv/odoo/addons$' "$scratch/odoo.conf" \
+     && [ ! -d "$scratch/addons/mail_bot_odooclaw" ] \
+     && [ ! -d "$scratch/addons/odooclaw_mcp" ] \
+     && [ ! -f "$scratch/odooclaw-native.yaml" ] \
+     && [ ! -f "$scratch/odooclaw-native.env" ] \
+     && [ ! -f "$scratch/.odooclaw-native-install" ] \
+     && [ -d "$scratch/gateway" ]; then
+    pass "native --uninstall: conf restored, modules + generated files removed, gateway kept"
+  else
+    # shellcheck disable=SC2012  # diagnostic message only; ls output is informational
+    fail "native --uninstall: conf restored, modules + generated files removed, gateway kept" \
+      "rc=$rc conf=$(grep -m1 addons_path "$scratch/odoo.conf" 2>/dev/null) mods=[$(ls "$scratch/addons" 2>/dev/null | tr '\n' ' ')] out=$(tail -c 200 "$TMP_ROOT/uninstall.out")"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -384,6 +422,7 @@ test_dry_run_no_write "install_native" "$NATIVE_SCRIPT"
 test_negative_paths
 test_compose_include_idempotent
 test_native_addons_path_idempotent
+test_native_uninstall_reverts
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 
