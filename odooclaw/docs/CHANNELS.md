@@ -314,6 +314,51 @@ Credentials come from the QQ bot developer console.
 The gateway connects to the camera's HTTP API. This channel is for hardware
 demos; it has no authentication beyond `allow_from`.
 
+## App (the mobile-client HTTP surface)
+
+```json
+"app": {
+  "enabled": false,
+  "token_secret": "",
+  "public_url": "",
+  "allow_insecure_http": false,
+  "turn_timeout_seconds": 120,
+  "max_jobs_per_session": 50
+}
+```
+
+The `/app/` channel is the HTTP surface the OdooClaw mobile app talks to
+(NRA-6107): sessions, transcript, artifacts, scheduled jobs and streaming
+turns, all behind a short-lived stateless token. It is a separate mount from
+the Odoo channel — enabling it never touches `/webhook/odoo`.
+
+- The channel is **default-deny**: it is only mounted when `enabled` is true,
+  `token_secret` is at least 32 bytes, and `public_url` is set. An
+  `http://` public URL is only accepted with `allow_insecure_http` (local
+  verification) or a localhost host; anything else logs a WARN and refuses.
+- `token_secret` signs and verifies the app tokens (HMAC-SHA256, format
+  `v1.<payload>.<mac>`). Tokens are stateless and expire on their own: the
+  gateway never stores them. The Odoo module (`mail_bot_odooclaw`) mints them
+  for the already-authenticated user and hands the app its gateway URL.
+- `public_url` (no trailing slash) binds the token audience: a token minted
+  for another gateway does not verify here. That is the per-client isolation.
+- Every request needs `Authorization: Bearer <token>`. The token is never
+  logged and never accepted in the query string. Sessions are per user +
+  workspace + document: a session of another user is a 404, never a 403.
+- `POST /app/sessions/{id}/message` streams the turn as Server-Sent Events
+  (`accepted`, `progress`, `delta`, `done`/`error`). The turn keeps running
+  in the engine even if the client disconnects; the app re-reads the session
+  afterwards.
+- `GET /app/sessions/{id}/artifacts` is a pass-through read against the
+  Odoo module (`{ODOO_URL}/odooclaw/session/{id}/artifacts`, authenticated
+  with `channels.odoo.webhook_token`). Without `ODOO_URL` it answers
+  503 `artifact_source_unconfigured`; when the module does not expose the
+  route yet it answers 501 `artifacts_not_supported`.
+- `turn_timeout_seconds` bounds how long the SSE stream waits for the turn
+  before emitting an `error` event (default 120). The turn is not cancelled.
+- `max_jobs_per_session` caps the scheduled jobs one session can own
+  (default 50); exceeding it answers 409 `job_limit`.
+
 ## One bot per channel, several channels per bot
 
 You can enable as many channels as you want at the same time. To send different

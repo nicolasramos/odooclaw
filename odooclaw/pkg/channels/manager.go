@@ -878,6 +878,71 @@ func (m *Manager) RegisterChannel(name string, channel Channel) {
 	m.channels[name] = channel
 }
 
+// TurnCompleted notifies the channel named `channelName` that the turn for
+// `chatID` finished (err == nil on success). `turnID` identifies which turn
+// ended, so a channel can ignore a boundary that belongs to an older turn
+// (NRA-6107 round 3). Channels implementing the optional TurnBoundary
+// interface receive the call; the rest are skipped, so no existing channel
+// changes behaviour. A nil Manager is a no-op: the agent loop calls this
+// even when no channel manager is wired.
+func (m *Manager) TurnCompleted(channelName, chatID, turnID string, err error) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	ch, ok := m.channels[channelName]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if tb, ok := ch.(TurnBoundary); ok {
+		tb.TurnCompleted(chatID, turnID, err)
+	}
+}
+
+// SendOutbound synchronously delivers msg through the named channel's Send,
+// in the caller's goroutine (NRA-6107 round 3, CRITICAL 1). The agent loop
+// uses this for channels that own a per-turn stream (the app channel's SSE):
+// PublishOutbound only ENQUEUES, and the worker that eventually delivers the
+// message runs in a different goroutine, so a turn boundary fired right after
+// the enqueue can close the stream before the delta lands. A synchronous
+// Send puts the delta on the wire before the boundary runs.
+//
+// It returns false when no such channel is registered (the caller then falls
+// back to PublishOutbound). A nil Manager returns false.
+// SendOutbound delivers an outbound message SYNCHRONOUSLY through the named
+// channel, in the caller's goroutine, and reports whether it did so. It is the
+// fix for the CRITICAL 1 delivery-order race (NRA-6107): PublishOutbound only
+// enqueues, and the worker that eventually sends runs in another goroutine, so
+// a turn boundary fired right after the enqueue can close a per-turn stream
+// before the delta lands.
+//
+// The synchronous path is reserved for channels that OWN a per-turn stream:
+// only those implement TurnBoundary (the app channel's SSE). A plain channel
+// like telegram must keep the async bus path, because the manager's worker is
+// what runs preSend (placeholder/typing cleanup), rate limiting, message
+// splitting and retry — bypassing it for those channels left the placeholder
+// stale forever and delivered the answer as a second message (NRA-6184).
+// Returns false (caller falls back to PublishOutbound) when the manager is
+// nil, the channel is unknown, or the channel does not own a stream.
+func (m *Manager) SendOutbound(channelName string, msg bus.OutboundMessage) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	ch, ok := m.channels[channelName]
+	m.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	// Gate on TurnBoundary: only stream-owning channels get the synchronous
+	// path. Everyone else keeps the async bus path with its worker pipeline.
+	if _, isStream := ch.(TurnBoundary); !isStream {
+		return false
+	}
+	return ch.Send(context.Background(), msg) == nil
+}
+
 func (m *Manager) UnregisterChannel(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

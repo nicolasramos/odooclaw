@@ -274,6 +274,33 @@ func (t *CronTool) enableJob(args map[string]any, enable bool) *ToolResult {
 
 // ExecuteJob executes a cron job through the agent
 func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
+	// A session-bound job (NRA-6107 §5.10) runs as a turn of the session it
+	// belongs to: publish an InboundMessage on the bus with the owner's
+	// identity, the bound session key and the document. Going through
+	// ProcessDirectWithChannel would set SenderID "cron" and the registry
+	// would create a ghost session owned by "cron"; publishing on the bus
+	// reuses the serialized engine loop, applies the same identity and
+	// leaves the answer in the session transcription.
+	if job.Payload.SessionID != "" {
+		pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer pubCancel()
+		err := t.msgBus.PublishInbound(pubCtx, bus.InboundMessage{
+			Channel:    job.Payload.Channel,
+			SenderID:   job.Payload.SessionUser,
+			ChatID:     job.Payload.SessionID,
+			SessionKey: job.Payload.SessionKey,
+			Content:    job.Payload.Message,
+			Metadata: map[string]string{
+				"document":         job.Payload.Document,
+				"scheduled_job_id": job.ID,
+			},
+		})
+		if err != nil {
+			return fmt.Sprintf("Error: %v", err)
+		}
+		return "ok"
+	}
+
 	// Get channel/chatID from job payload
 	channel := job.Payload.Channel
 	chatID := job.Payload.To

@@ -35,7 +35,15 @@ func touchSessionRegistry(agent *AgentInstance, opts processOptions) {
 		// No identity to own the session (heartbeat, cron): nothing to index.
 		return
 	}
-	document := session.ExtractDocument(opts.UserMessage)
+	// The channel that knows the document declares it (NRA-6107 §4.4):
+	// Metadata["document"] wins over the regex on the text. Without this,
+	// an app turn "prepara el presupuesto" over a session opened from
+	// chatter would extract "" and fork a second session for the same
+	// topic. The regex stays as the fallback.
+	document := strings.TrimSpace(opts.Metadata["document"])
+	if document == "" {
+		document = session.ExtractDocument(opts.UserMessage)
+	}
 
 	subject := opts.SessionKey
 	if document != "" {
