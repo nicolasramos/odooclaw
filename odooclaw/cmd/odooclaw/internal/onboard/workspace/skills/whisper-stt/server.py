@@ -22,6 +22,88 @@ def log(msg):
     sys.stderr.flush()
 
 
+# ---------------------------------------------------------------------------
+# Local backend (NRA-6364): faster-whisper (CTranslate2) on CPU.
+#
+# The model is expensive to load (~1-3 s) and, on a cold cache, to download
+# (~461 MB for "small"). It is therefore instantiated ONCE per process and
+# cached here, keyed by the settings that would change what gets loaded.
+# Tests reset this dict; production code reads it through _get_local_model().
+# ---------------------------------------------------------------------------
+_LOCAL_MODEL_CACHE: dict = {"key": None, "model": None}
+
+# Documented defaults (docs/VOICE_FEATURES.md and SKILL.md must match these).
+_LOCAL_DEFAULTS = {
+    "backend": "faster",          # faster | cli (legacy whisper CLI)
+    "model": "small",             # quality/latency trade-off for Spanish
+    "compute_type": "int8",       # CPU-friendly quantization
+    "cpu_threads": "0",           # 0 = CTranslate2 default (all cores)
+    "model_dir": "~/.cache/odooclaw/whisper",
+    "language": "es",
+}
+
+
+def _local_model_settings() -> dict:
+    """Resolve the STT_LOCAL_* settings, with validated fallbacks."""
+    settings = {}
+    for key, default in _LOCAL_DEFAULTS.items():
+        env_key = "STT_LOCAL_" + key.upper()
+        value = os.environ.get(env_key, "").strip()
+        if not value:
+            value = default
+        settings[key] = value
+
+    if settings["backend"] not in {"faster", "cli"}:
+        log(f"Invalid STT_LOCAL_BACKEND '{settings['backend']}', "
+            f"falling back to '{_LOCAL_DEFAULTS['backend']}'")
+        settings["backend"] = _LOCAL_DEFAULTS["backend"]
+
+    try:
+        settings["cpu_threads"] = max(0, int(settings["cpu_threads"]))
+    except ValueError:
+        log(f"Invalid STT_LOCAL_CPU_THREADS '{settings['cpu_threads']}', using 0")
+        settings["cpu_threads"] = 0
+
+    # Expand ~ so the cache lands in the runtime user's home, not a literal
+    # "~" directory relative to the process cwd.
+    settings["model_dir"] = os.path.expanduser(settings["model_dir"])
+
+    # An empty STT_LOCAL_LANGUAGE means auto-detect (passed as None below).
+    settings["language"] = settings["language"] or None
+    return settings
+
+
+def _audio_extension(audio_name: str) -> str:
+    """Best-effort extension for the temp file we hand to the backend."""
+    lowered = (audio_name or "").lower()
+    for ext in (".ogg", ".wav", ".m4a", ".webm", ".mp4", ".flac", ".mp3"):
+        if lowered.endswith(ext):
+            return ext
+    return ".mp3"
+
+
+def _faster_whisper_available() -> bool:
+    """Report whether the local backend can run, without loading the model.
+
+    find_spec alone is not enough: a stubbed module in sys.modules (tests)
+    has no __spec__ and makes find_spec raise, and a None entry must read as
+    "missing". The import probe covers both.
+    """
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("faster_whisper") is not None:
+            return True
+    except Exception:
+        pass
+    try:
+        import faster_whisper  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
 class WhisperSTT:
     def __init__(self):
         self._odoo_url = os.environ.get("ODOO_URL", "").rstrip("/")
@@ -233,8 +315,156 @@ class WhisperSTT:
         except Exception as e:
             return {"isError": True, "content": f"Download error: {str(e)}"}
 
+    # -- Local backend selection (NRA-6364) ----------------------------------
+
+    def _get_local_backend(self) -> str:
+        """Which local backend serves STT_PROVIDER=local/auto.
+
+        "faster" (default) uses faster-whisper/CTranslate2. "cli" keeps the
+        legacy whisper CLI alive for hosts that already have it installed;
+        it is no longer the default route.
+        """
+        return _local_model_settings()["backend"]
+
+    def _get_local_model(self):
+        """Return (model, cache_hit); loads faster-whisper at most once.
+
+        Raises ImportError when the package is missing (the caller turns that
+        into an honest "backend not installed" failure, and STT_PROVIDER=auto
+        uses it as the signal to fall back to the API).
+        """
+        settings = _local_model_settings()
+        key = (
+            settings["model"],
+            settings["compute_type"],
+            settings["cpu_threads"],
+            settings["model_dir"],
+        )
+        cached = _LOCAL_MODEL_CACHE["model"]
+        if _LOCAL_MODEL_CACHE["key"] == key and cached is not None:
+            return cached, True
+
+        from faster_whisper import WhisperModel  # lazy: the server starts without it
+
+        log(
+            f"Loading faster-whisper model '{settings['model']}' "
+            f"(device=cpu, compute_type={settings['compute_type']}, "
+            f"threads={settings['cpu_threads']}, dir={settings['model_dir']})"
+        )
+        model = WhisperModel(
+            settings["model"],
+            device="cpu",
+            compute_type=settings["compute_type"],
+            cpu_threads=settings["cpu_threads"],
+            download_root=settings["model_dir"],
+        )
+        _LOCAL_MODEL_CACHE["key"] = key
+        _LOCAL_MODEL_CACHE["model"] = model
+        log("faster-whisper model loaded")
+        return model, False
+
+    def _transcribe_local_faster(self, audio_data: bytes, audio_name: str) -> dict:
+        """Transcribe with faster-whisper (CTranslate2) on CPU."""
+        settings = _local_model_settings()
+        try:
+            model, _ = self._get_local_model()
+        except ImportError:
+            return {
+                "isError": True,
+                "code": "backend_missing",
+                "content": (
+                    "faster-whisper backend not installed. Install it with: "
+                    "pip install faster-whisper 'av<14' (PyAV 14+ removed "
+                    "metadata_errors and breaks audio decoding; or set "
+                    "STT_PROVIDER=openai to use an API endpoint)"
+                ),
+            }
+        except Exception as e:
+            return {
+                "isError": True,
+                "content": f"faster-whisper model load failed: {e}",
+            }
+
+        ext = _audio_extension(audio_name)
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
+            f.write(audio_data)
+            tmp_audio = f.name
+
+        try:
+            log(
+                f"Transcribing locally with faster-whisper "
+                f"({len(audio_data)} bytes, language={settings['language'] or 'auto'})"
+            )
+            segments, info = model.transcribe(
+                tmp_audio,
+                language=settings["language"],
+                vad_filter=True,
+                beam_size=1,
+            )
+            text = "".join(segment.text for segment in segments).strip()
+            language = (getattr(info, "language", None) or settings["language"]
+                        or "auto-detected")
+            return {
+                "text": text,
+                "language": language,
+                "method": "faster_whisper_local",
+                "model": settings["model"],
+                "device": "cpu",
+                "compute_type": settings["compute_type"],
+                "model_dir": settings["model_dir"],
+            }
+        except Exception as e:
+            return {
+                "isError": True,
+                "content": f"faster-whisper transcription failed: {e}",
+            }
+        finally:
+            try:
+                os.unlink(tmp_audio)
+            except OSError:
+                pass
+
+    def _run_local_backend(self, audio_data: bytes, audio_name: str) -> dict:
+        """Dispatch to the configured local backend."""
+        backend = self._get_local_backend()
+        if backend == "cli":
+            log("Using the legacy whisper CLI backend (STT_LOCAL_BACKEND=cli)")
+            return self._transcribe_local(audio_data, audio_name)
+        return self._transcribe_local_faster(audio_data, audio_name)
+
+    def _finalize_result(self, result: dict) -> dict:
+        """Normalize any backend result into the success/failure contract.
+
+        NRA-6364: a transcription is only a success when it carries text.
+        Empty or blank output becomes success:false with a reason, so the
+        gateway can tell the user WHY the note failed instead of answering
+        with an unrelated default message.
+        """
+        if result.get("isError"):
+            result["success"] = False
+            result.setdefault("message", result.get("content") or "unknown error")
+            return result
+
+        text = (result.get("text") or "").strip()
+        if not text:
+            method = result.get("method", "transcription")
+            reason = (
+                f"{method} returned empty text "
+                "(audio may be silent or corrupted)"
+            )
+            result["success"] = False
+            result["isError"] = True
+            result["text"] = ""
+            result["message"] = reason
+            result["content"] = reason
+            return result
+
+        result["text"] = text
+        result["success"] = True
+        return result
+
     def _transcribe_local(self, audio_data: bytes, audio_name: str) -> dict:
-        """Transcribe using local whisper CLI"""
+        """Transcribe using local whisper CLI (legacy; STT_LOCAL_BACKEND=cli)"""
         try:
             # Determine audio extension
             ext = ".mp3"
@@ -382,11 +612,17 @@ class WhisperSTT:
             return {"isError": True, "content": f"Whisper API error: {str(e)}"}
 
     def transcribe(self, attachment_id: int) -> dict:
+        """Transcribe an Odoo attachment.
+
+        Contract (NRA-6364): the returned dict always carries "success".
+        Success => non-empty "text" plus "method". Failure => "message" with
+        the reason and "isError": True. Never text:"" with success:true.
+        """
         log(f"Starting transcription for attachment {attachment_id}")
 
         attach_result = self._download_attachment(attachment_id)
         if attach_result.get("isError"):
-            return attach_result
+            return self._finalize_result(attach_result)
 
         audio_data = attach_result["data"]
         audio_name = attach_result["name"]
@@ -395,26 +631,69 @@ class WhisperSTT:
 
         if provider == "openai":
             log("Using Whisper API only...")
-            return self._transcribe_whisper_api(audio_data)
+            return self._finalize_result(self._transcribe_whisper_api(audio_data))
 
-        log("Trying local Whisper CLI...")
-        result = self._transcribe_local(audio_data, audio_name)
-        if not result.get("isError"):
+        result = self._finalize_result(self._run_local_backend(audio_data, audio_name))
+        if result.get("success"):
             return result
 
-        log(f"Local Whisper failed: {result.get('content')}")
+        local_reason = result.get("message", "local transcription failed")
+        log(f"Local STT failed: {local_reason}")
 
         if provider == "local":
-            return {
-                "isError": True,
-                "content": f"Local Whisper failed and STT_PROVIDER=local: {result.get('content')}",
-            }
+            # A hard local promise: never reach for the cloud under this mode.
+            result["message"] = (
+                f"Local transcription failed (STT_PROVIDER=local): {local_reason}"
+            )
+            result["content"] = result["message"]
+            return result
 
+        # STT_PROVIDER=auto: local is preferred, the API is the fallback.
         log("Falling back to Whisper API (STT_PROVIDER=auto)...")
-        return self._transcribe_whisper_api(audio_data)
+        api_result = self._finalize_result(self._transcribe_whisper_api(audio_data))
+        if api_result.get("success"):
+            # The payload declares which backend won and why local lost (CA3).
+            api_result["fallback_from_local"] = local_reason
+            return api_result
+
+        api_reason = api_result.get("message", "unknown error")
+        return {
+            "success": False,
+            "isError": True,
+            "method": "none",
+            "message": (
+                f"Local transcription failed ({local_reason}); "
+                f"API fallback failed ({api_reason})"
+            ),
+            "content": (
+                f"Local transcription failed ({local_reason}); "
+                f"API fallback failed ({api_reason})"
+            ),
+        }
 
 
 stt_manager = WhisperSTT()
+
+
+def _warmup_local_model():
+    """Load the local model at startup when STT_LOCAL_WARMUP=1 (NRA-6364).
+
+    Turns the first-use cost (model load, or download on a cold cache) into
+    startup cost. Failures are logged, never fatal: the first transcription
+    retries the load.
+    """
+    if os.environ.get("STT_LOCAL_WARMUP", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+    provider = stt_manager._get_stt_provider()
+    if provider == "openai":
+        return  # the API never touches the local model; do not waste RAM
+    if stt_manager._get_local_backend() != "faster":
+        return  # the CLI backend has nothing to preload
+    try:
+        stt_manager._get_local_model()
+        log("Local faster-whisper model warmed up (STT_LOCAL_WARMUP=1)")
+    except Exception as e:
+        log(f"Local model warmup failed (will retry on first use): {e}")
 
 
 def build_tools():
@@ -424,7 +703,9 @@ def build_tools():
             "description": (
                 "Transcribe voice messages from Odoo attachments to text. "
                 "Uses STT_PROVIDER mode: local | openai | auto (default). "
-                "Supports OpenAI-compatible transcription endpoints. "
+                "Local means faster-whisper (CTranslate2) on CPU; "
+                "auto falls back to an OpenAI-compatible endpoint when local "
+                "is unavailable. Failures answer with success:false and the reason. "
                 "Use this when user sends a voice note or audio attachment that needs transcription."
             ),
             "inputSchema": {
@@ -455,7 +736,7 @@ def handle_request(request: dict) -> dict | None:
         result = {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "whisper-stt-mcp", "version": "1.0.0"},
+            "serverInfo": {"name": "whisper-stt-mcp", "version": "1.1.0"},
         }
 
     elif method == "tools/list":
@@ -475,38 +756,68 @@ def handle_request(request: dict) -> dict | None:
                 log(f"Transcribing attachment {attachment_id}")
                 res = stt_manager.transcribe(attachment_id)
 
-                if not res.get("isError"):
+                if res.get("success"):
+                    payload = {
+                        "success": True,
+                        "text": res.get("text"),
+                        "language": res.get("language"),
+                        "method": res.get("method"),
+                        "message": "Transcription complete. Use this text as the user's message.",
+                    }
+                    if res.get("fallback_from_local"):
+                        # STT_PROVIDER=auto fell back to the API: record which
+                        # backend won and why local lost (NRA-6364, CA3).
+                        payload["fallback_from_local"] = res["fallback_from_local"]
+                    res["content"] = json.dumps(payload)
+                else:
+                    # Honest failure (NRA-6364): the reason travels in the
+                    # payload so the gateway can tell the user why the voice
+                    # note could not be transcribed.
+                    reason = res.get("message") or res.get("content") or "Unknown error"
+                    res["isError"] = True
                     res["content"] = json.dumps(
                         {
-                            "success": True,
-                            "text": res.get("text"),
-                            "language": res.get("language"),
-                            "method": res.get("method"),
-                            "message": "Transcription complete. Use this text as the user's message.",
+                            "success": False,
+                            "message": reason,
+                            "method": res.get("method", ""),
                         }
                     )
-                else:
-                    res["content"] = res.get("content", "Unknown error")
 
         elif tool_name == "whisper-list-methods":
-            # Check if whisper CLI is available
+            # Check if the legacy whisper CLI is available
             try:
                 result = subprocess.run(["which", "whisper"], capture_output=True)
-                whisper_available = result.returncode == 0
-            except:
-                whisper_available = False
+                whisper_cli_available = result.returncode == 0
+            except Exception:
+                whisper_cli_available = False
 
+            faster_whisper_available = _faster_whisper_available()
             provider_mode = stt_manager._get_stt_provider()
             api_available = stt_manager._is_stt_api_key_configured()
+            settings = _local_model_settings()
+            local_backend = settings["backend"]
 
             res = {
                 "content": json.dumps(
                     {
                         "provider_mode": provider_mode,
+                        "local_backend": local_backend,
                         "methods": {
+                            "faster_whisper_local": {
+                                "available": faster_whisper_available,
+                                "active": local_backend == "faster",
+                                "description": "Local faster-whisper (CTranslate2, CPU)",
+                                "model": settings["model"],
+                                "compute_type": settings["compute_type"],
+                                "cpu_threads": settings["cpu_threads"],
+                                "model_dir": settings["model_dir"],
+                                "language": settings["language"] or "auto",
+                            },
                             "whisper_cli_local": {
-                                "available": whisper_available,
-                                "description": "Local Whisper CLI (no API key)",
+                                "available": whisper_cli_available,
+                                "active": local_backend == "cli",
+                                "description": "Legacy whisper CLI (STT_LOCAL_BACKEND=cli); "
+                                               "needs openai-whisper + ffmpeg",
                             },
                             "whisper_api": {
                                 "available": api_available,
@@ -546,7 +857,8 @@ def handle_request(request: dict) -> dict | None:
 
 
 def main():
-    log("Whisper STT MCP server v1.0 started (CLI mode)")
+    log("Whisper STT MCP server v1.1 started (CLI mode)")
+    _warmup_local_model()
     for line in sys.stdin:
         line = line.strip()
         if not line:
