@@ -31,15 +31,29 @@ Measured 2026-12-13 on mini-7192 (192.168.1.21) with fresh dedicated databases
 | 16.0 | 16.0.1.9.0 | ✅ installed | ✅ installed \* |
 | 17.0 | 17.0.1.9.0 | ✅ installed | ✅ installed \* |
 | 18.0 | 18.0.1.10.0 | ✅ installed | ✅ installed \*\* |
-| 19.0 | 19.0.1.9.0 | ✅ installed | ✅ installed \* |
+| 19.0 | **20.0.1.9.0** — what branch `19.0` hosts today | ⚠️ repurposed branch, historical measurement \*\*\* | ⚠️ same \*\*\* |
 
-\* Route B on 16/17/19: the installer mechanics (module copy, `addons_path`
+\* Route B on 16/17: the installer mechanics (module copy, `addons_path`
 patch, compose/env generation) are version-agnostic and were measured
 end-to-end on 18.0 (install exit 0, `--uninstall` restores the conf and
 removes every generated file and copied module). Module installation on live
-Odoo 16/17/19 databases was verified on the Nov-28 lab (containers
-`oc16-pg`/`oc17-pg`/`oc19-pg`, re-queried 2026-12-13: `installed`
-16.0.1.9.0 / 17.0.1.9.0 / 19.0.1.9.0).
+Odoo 16/17 databases was verified on the Nov-28 lab (containers
+`oc16-pg`/`oc17-pg`, re-queried 2026-12-13: `installed` 16.0.1.9.0 /
+17.0.1.9.0).
+
+\*\*\* **Branch `19.0` repurposed** (verified live 2026-12-14): the
+`odoo-addons` branch `19.0` now hosts the port to Odoo 20 —
+`mail_bot_odooclaw` declares `"version": "20.0.1.9.0"` and loads the
+new-format `security/ir.access.csv` (port commit `efaa730`,
+2026-12-13T14:39:30Z); a separate `20.0` branch exists with the same
+content. So `--odoo-version 19.0` clones the Odoo 20 port today, not a true
+19.0 module set. The ✅ this row used to show is **historical**: it was
+measured 2026-12-13, while the branch still hosted the real 19.0 modules
+(the fresh-database install produced `19.0.1.9.0`; the Nov-28 lab container
+`oc19-pg` shows the same, re-queried 2026-12-13). The installers were not
+changed here — no review lens asked for logic changes: `--odoo-version 20.0`
+is not yet accepted, and restoring a true `19.0` branch belongs to
+odoo-addons governance.
 
 \*\* 18.0 was blocked by an **upstream defect in `odooclaw_mcp@18.0`**, not by
 the installers: its `data/odooclaw_mcp_tools.xml` referenced `sale`,
@@ -59,8 +73,9 @@ and 20.0 (odoo-addons#102, #103, #104).
 
 > The **Doodba template** repo ([`odooclaw-doodba`](https://github.com/nicolasramos/odooclaw-doodba))
 > ships branches 16.0 / 17.0 / 18.0. The template branch for 19.0 is tracked
-> as **NRA-6303**; route A works with any existing Doodba stack that runs Odoo
-> 19 (it clones `odoo-addons` branch `19.0`, which exists — measured).
+> as **NRA-6303**. For Odoo 19/20 see the repurposed-branch note above:
+> `--odoo-version 19.0` clones the Odoo 20 port and `--odoo-version 20.0` is
+> not yet accepted by the installers.
 
 Channel-model note: Odoo 18 renamed `mail.channel` to `discuss.channel`;
 each version's module handles the difference automatically.
@@ -163,11 +178,18 @@ service. Restarting Odoo is your decision (step 1 below).
 
 ### Reversibility (`--uninstall`)
 
-From the directory where you ran the installer:
+From the directory where you ran the installer (the manifest lives in the
+current directory):
 
 ```bash
-bash install_native.sh --uninstall
+bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_native.sh) --uninstall
 ```
+
+This form also works when you installed via `bash <(curl -sL ...)` — in that
+case there is **no local `install_native.sh`** and the local-file form exits
+127 (measured 2026-12-13: the process-substitution form exits 0 and restores
+everything). If you cloned the repository instead, either form works from the
+install directory.
 
 It restores the recorded `addons_path` value (only if the file was not
 modified since — otherwise it tells you the exact line to restore by hand),
@@ -197,7 +219,8 @@ local edits) and reported.
 ## Route C — manual
 
 1. Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16.0`,
-   `17.0`, `18.0` or `19.0`) and add it to your addons path — or copy just
+   `17.0` or `18.0`; for Odoo 20 use branch `20.0` — branch `19.0` currently
+   hosts the Odoo 20 port) and add it to your addons path — or copy just
    `mail_bot_odooclaw/` and `odooclaw_mcp/` into any directory already on
    the path.
 2. Enable **Developer Mode** in Odoo (Settings → Activate the developer

@@ -748,8 +748,11 @@ phase_post_install() {
   printf '  %b5. Test in Odoo Discuss:%b\n' "$BOLD" "$RESET"
   printf '     Open a conversation and type %b@OdooClaw hello%b\n\n' "$BOLD" "$RESET"
 
-  printf '  %bTo revert everything:%b\n' "$BOLD" "$RESET"
-  printf '     bash install_native.sh --uninstall   (from this directory)\n\n'
+  printf '  %bTo revert everything (run from this directory):%b\n' "$BOLD" "$RESET"
+  # Process-substitution form: it also works when the installer itself was
+  # run via `bash <(curl -sL ...)`, which leaves no local copy behind
+  # (NRA-6305: the old hint exited 127 in that case).
+  printf '     bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_native.sh) --uninstall\n\n'
 
   printf '%bWARNING: %s contains secrets. Do NOT commit it to git.%b\n' "$YELLOW" "$ENV_FILE" "$RESET"
 }

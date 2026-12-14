@@ -476,6 +476,8 @@ troubleshooting, uninstall):
 **Route A — existing Doodba stack** (run from the Doodba project root):
 
 ```bash
+export ODOO_PASSWORD='your-odoo-password'   # required with --yes (no prompt)
+export OPENAI_API_KEY='sk-...'              # or ODOOCLAW_LLM_API_KEY
 bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_doodba.sh) \
   --yes --odoo-version 18.0
 ```
@@ -485,24 +487,30 @@ timestamped backup, generates the gateway compose file, never restarts your
 Odoo, and is reversible with `--uninstall`):
 
 ```bash
+export ODOO_PASSWORD='your-odoo-password'   # required with --yes (no prompt)
+export OPENAI_API_KEY='sk-...'              # or ODOOCLAW_LLM_API_KEY
 bash <(curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_native.sh) \
   --yes --odoo-version 18.0 --odoo-conf /etc/odoo/odoo.conf
 ```
 
 Both scripts support `--help`, `--version`, `--dry-run` and `--yes`, and
-target Odoo **16.0 / 17.0 / 18.0 / 19.0** (they clone the matching
+accept Odoo **16.0 / 17.0 / 18.0 / 19.0** (they clone the matching
 `odoo-addons` branch). Measured on fresh dedicated databases (2026-12-13):
-16.0 ✅, 17.0 ✅, 18.0 ✅ and 19.0 ✅ install cleanly. 18.0 needed an upstream
-fix in `odooclaw_mcp@18.0` (declared dependencies, tracked as NRA-6302 and
-fixed in `odoo-addons#101`); the fresh-database install was re-measured after
-that fix. The exact measured matrix lives in the
+**16.0 ✅, 17.0 ✅ and 18.0 ✅ install cleanly**. The **19.0 cell is ⚠️**:
+the `odoo-addons` branch `19.0` has hosted the Odoo 20 port since
+2026-12-13 (module version `20.0.1.9.0`, new-format `security/ir.access.csv`),
+so `--odoo-version 19.0` no longer clones a true 19.0 module set — the
+earlier `19.0.1.9.0 installed` measurement predates that repurpose. 18.0
+needed an upstream fix in `odooclaw_mcp@18.0` (declared dependencies, tracked
+as NRA-6302 and fixed in `odoo-addons#101`); the fresh-database install was
+re-measured after that fix. The exact measured matrix lives in the
 [Installation Guide](odooclaw/docs/INSTALL_GUIDE.md).
 
 Manual route (no script):
 
 1. Spin up your Odoo environment (for instance, using Doodba).
 2. Get the `mail_bot_odooclaw` module:
-   - Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16.0`, `17.0`, `18.0` or `19.0`) and add it to your addons path.
+   - Clone `https://github.com/nicolasramos/odoo-addons.git` (branch `16.0`, `17.0` or `18.0`; for Odoo 20 use branch `20.0` — branch `19.0` currently hosts the Odoo 20 port) and add it to your addons path.
 3. Enable **Developer Mode** in Odoo (Settings -> Activate the developer mode).
 4. Go to **Apps**, click on "Update Apps List".
 5. Search for `OdooClaw` and install the **OdooClaw AI Bot** module.
