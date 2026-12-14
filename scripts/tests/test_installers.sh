@@ -493,6 +493,56 @@ test_readme_yes_blocks_have_secrets() {
   fi
 }
 
+# README internal consistency (NRA-6381, r2 blocker): the odoo-addons branch
+# `19.0` hosts the Odoo 20 port since 2026-12-13 (manifest 20.0.1.9.0 on both
+# `19.0` and `20.0`, verified live). The support matrix further down the
+# README says so; no other passage may claim Odoo 19 as a cleanly supported
+# version. Mechanical guards: no "16.0/17.0/18.0/19.0" claims, no 19 in the
+# Odoo badge.
+test_readme_no_stale_odoo19_claims() {
+  local readme="$REPO_ROOT/README.md" stale badge
+  if [ ! -f "$readme" ]; then
+    fail "README version claims: consistent with the support matrix" "no README at $readme"
+    return
+  fi
+  stale="$(grep -n '16\.0/17\.0/18\.0/19\.0' "$readme")"
+  if [ -n "$stale" ]; then
+    fail "README version claims: consistent with the support matrix" \
+      "stale 16.0/17.0/18.0/19.0 claim(s): $(printf '%s' "$stale" | head -3)"
+    return
+  fi
+  badge="$(grep -n 'logo=odoo' "$readme")"
+  if printf '%s' "$badge" | grep -q '19'; then
+    fail "README version claims: consistent with the support matrix" \
+      "Odoo badge still advertises 19: $badge"
+    return
+  fi
+  pass "README version claims: consistent with the support matrix (no stale 19)"
+}
+
+# The version-table row for Odoo 19 must tell the truth about the repurposed
+# branch (AC5: documentation says exactly what happens), not present branch
+# `19.0` as the current home of a true Odoo 19 module set.
+test_readme_odoo19_row_acknowledges_repurpose() {
+  local readme="$REPO_ROOT/README.md" row
+  if [ ! -f "$readme" ]; then
+    fail "README version table: Odoo 19 row acknowledges the repurpose" "no README at $readme"
+    return
+  fi
+  row="$(grep -m1 '^| \*\*Odoo 19\*\*' "$readme")"
+  if [ -z "$row" ]; then
+    fail "README version table: Odoo 19 row acknowledges the repurpose" \
+      "no '| **Odoo 19** |' row found in the version table"
+    return
+  fi
+  if ! printf '%s' "$row" | grep -q 'Odoo 20'; then
+    fail "README version table: Odoo 19 row acknowledges the repurpose" \
+      "row does not mention the Odoo 20 port: $row"
+    return
+  fi
+  pass "README version table: Odoo 19 row acknowledges the repurpose"
+}
+
 # ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
@@ -538,6 +588,8 @@ test_native_uninstall_reverts
 test_patch_preserves_mode
 test_uninstall_hint_curl_form
 test_readme_yes_blocks_have_secrets
+test_readme_no_stale_odoo19_claims
+test_readme_odoo19_row_acknowledges_repurpose
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 

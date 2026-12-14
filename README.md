@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/release-v1.2.4-brightgreen" alt="Release v1.2.4">
     <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go">
-    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018%20%7C%2019-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
+    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
     <br>
     <a href="https://github.com/nicolasramos/odooclaw"><img src="https://img.shields.io/badge/GitHub-Repository-black?style=flat&logo=github&logoColor=white" alt="GitHub"></a>
@@ -107,7 +107,7 @@ endpoint works.
 
 ### 🧪 Tested before release
 
-- **`go test ./...` green** (51 packages) · Odoo module CI green on branches 16.0/17.0/18.0/19.0 · cross-repo contract probe (`cmd/e2e-dispatch`) against a live Odoo 18 schema
+- **`go test ./...` green** (51 packages) · Odoo module CI green on branches 16.0/17.0/18.0 · cross-repo contract probe (`cmd/e2e-dispatch`) against a live Odoo 18 schema
 - CI gate on every branch/PR (GitHub Actions)
 - History clean: no secrets, no build artifacts, no junk
 
@@ -124,13 +124,13 @@ endpoint works.
 - 📚 **Knowledge Base + Tool Retrieval (NRA-515, wired in NRA-3845)**: Persistent SQLite FTS5 KB (`<workspace>/knowledge/kb.sqlite`) with Odoo domain knowledge + retrieval engine that injects only the top 3-5 compact tool schemas (~245 tokens vs ~3,800 full) instead of all 100+. Fed by dropped markdown (`<workspace>/knowledge/**/*.md`, NFC-normalized, incremental), the `knowledge_add` core tool, and the `odooclaw knowledge add|index|search|list` CLI.
 - 🏭 **Reproducible Dataset Pipeline (NRA-512)**: repo → parser → metadata → JSONL generator + validator + orchestrator; change a tool → regenerate the dataset.
 - 🧾 **4-Layer Model-Agnostic OCR Pipeline**: vision → fiscal → header → validation with any OpenAI-compatible model (default: GLM-OCR + LFM2.5). Validated 15/31 real invoices; failures go to declared review, never invented.
-- 🧾 **Dynamic Billing Rules (account_dynamic_rules)**: our module amplified with `tax_ids` + `fiscal_position_id` (PR #9 merged in odoo-addons): the tax and fiscal position are decided by Odoo from the OCR invoice JSON, **zero hardcoded taxes**, purely configurable mechanism, backported for Odoo 16.0/17.0/18.0/19.0.
+- 🧾 **Dynamic Billing Rules (account_dynamic_rules)**: our module amplified with `tax_ids` + `fiscal_position_id` (PR #9 merged in odoo-addons): the tax and fiscal position are decided by Odoo from the OCR invoice JSON, **zero hardcoded taxes**, purely configurable mechanism, backported for Odoo 16.0/17.0/18.0 (the Odoo 20 port lives on branch `20.0`).
 - 🧬 **Self-Improving Skills (v1.2.3+)**: the agent turns what it learned into procedures: `skill_write`, `skill_patch`, `skill_view`, `skill_list`, `skill_rollback` over a versioned SQLite store (`workspace/memory/skills.sqlite`), with a readable mirror in `workspace/skills/learned/`, a one-line index in the prompt and `auto`/`propose` modes. `session_close` can promote a repeatable procedure to a proposed skill; `skill_archive` retires without deleting. See [SELF_IMPROVEMENT.md](odooclaw/docs/SELF_IMPROVEMENT.md).
 - 🏗️ **Deterministic Dev Tools (OdooClaw Evolution)**: `dev_view`, `dev_add_field_to_view`, `dev_set_view_field_visibility`, `dev_report`, `dev_automation`, `dev_acl` and `dev_import` build views, QWeb reports, automations, ACLs and CSV imports as generated modules, applied through the `odooclaw_evolution` Odoo module with a ledger-verified apply/rollback.
 - 🎯 **Per-Turn Tool Selection**: every message gets a dynamic shortlist (12 tools by default plus a fixed core) scored against the request, with `find_tools` over the full catalog (`tools.selection.mode`).
 - 💼 **Business Verbs in `odoo-mcp`**: `odoo_update_by`, `odoo_create_sale_order`, `odoo_create_record`, `odoo_run_action` and `odoo_set_line_quantity` for high-precision writes.
 - 📎 **Document Intake**: attachments on Odoo records become vendor bills, contact suggestions or employee expenses, with OCR, classification and validation before anything is written.
-- 🔌 **Standalone MCP Server**: [odooclaw-mcp](https://github.com/nicolasramos/odooclaw-mcp) (PyPI: `odooclaw-mcp`) exposes Odoo 18 tools over stdio for any MCP client; the `odooclaw_mcp` Odoo module ships in `odoo-addons` on 16.0/17.0/18.0/19.0.
+- 🔌 **Standalone MCP Server**: [odooclaw-mcp](https://github.com/nicolasramos/odooclaw-mcp) (PyPI: `odooclaw-mcp`) exposes Odoo 18 tools over stdio for any MCP client; the `odooclaw_mcp` Odoo module ships in `odoo-addons` on 16.0/17.0/18.0 (plus the Odoo 20 port).
 - 🛠️ **ToolGuard**: tool-call validation wrapper — schema validation + destructive-operation gating, dynamic allowlist from `ir.model` + denied models + escape hatch.
 - 💾 **One-Shot Local Installer**: `scripts/setup-local.sh` — llama.cpp (Linux) / oMLX (Apple) + HuggingFace model download + gateway config. Apple Silicon always uses MLX.
 - ⚡ **n-gram Speculative Decoding**: `--spec-ngram-mod-n-max 16` — benchmarked +49% tok/s on Linux (NRA-541).
@@ -224,13 +224,13 @@ See [Voice Features Documentation](odooclaw/docs/VOICE_FEATURES.md) for detailed
 ## 📦 Odoo Modules (`mail_bot_odooclaw` + `account_dynamic_rules`)
 
 Both modules live in the dedicated repository: [`github.com/nicolasramos/odoo-addons`](https://github.com/nicolasramos/odoo-addons)  
-Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0), [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0), [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0), [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0).
+Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0), [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0), [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0). The Odoo 20 port lives on branch [`20.0`](https://github.com/nicolasramos/odoo-addons/tree/20.0); branch [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0) currently hosts that same Odoo 20 port (since 2026-12-13), so it no longer carries a true Odoo 19 module set.
 
 ### `mail_bot_odooclaw` — OdooClaw chat integration
 
 | Version | Repository path | Channel Model |
 |---------|-----------------|---------------|
-| **Odoo 19** | `odoo-addons` branch [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
+| **Odoo 19** | Historical — branch [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0/mail_bot_odooclaw) has hosted the **Odoo 20 port** (`20.0.1.9.0`) since 2026-12-13; for Odoo 20 use branch [`20.0`](https://github.com/nicolasramos/odoo-addons/tree/20.0/mail_bot_odooclaw) | `discuss.channel` (historical measurement) |
 | **Odoo 18** | `odoo-addons` branch [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
 | **Odoo 17** | `odoo-addons` branch [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
 | **Odoo 16** | `odoo-addons` branch [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
@@ -239,16 +239,16 @@ Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasra
 
 ### `account_dynamic_rules` — dynamic billing rules (Next Generation)
 
-The billing module that powers the **Next Generation OCR flow** (Odoo 16.0/17.0/18.0/19.0):
+The billing module that powers the **Next Generation OCR flow** (Odoo 16.0/17.0/18.0):
 
 - **Amplified with `tax_ids` + `fiscal_position_id`** ([PR #9](https://github.com/nicolasramos/odoo-addons/pull/9), merged on branch `18.0`)
 - The tax and **fiscal position are decided by Odoo from the OCR invoice JSON**, **zero hardcoded taxes**, purely configurable mechanism
-- Backported for Odoo 16.0/17.0/18.0/19.0, same behavior on every version
+- Backported for Odoo 16.0/17.0/18.0, same behavior on every version
 - Lives at `odoo-addons` branch [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0/account_dynamic_rules) → `account_dynamic_rules/`
 
 ### `odooclaw_evolution` + `odooclaw_mcp`
 
-The gateway's dev tools (`dev_view`, `dev_report`, `dev_automation`, `dev_acl`, `dev_import`) apply generated modules through **`odooclaw_evolution`**, which keeps an apply/rollback ledger. **`odooclaw_mcp`** is the Odoo-side MCP support module (a dependency of `mail_bot_odooclaw` from 19.0 on). Both ship in `odoo-addons` on branches 16.0/17.0/18.0/19.0.
+The gateway's dev tools (`dev_view`, `dev_report`, `dev_automation`, `dev_acl`, `dev_import`) apply generated modules through **`odooclaw_evolution`**, which keeps an apply/rollback ledger. **`odooclaw_mcp`** is the Odoo-side MCP support module (a dependency of `mail_bot_odooclaw` from 19.0 on). Both ship in `odoo-addons` on branches 16.0/17.0/18.0 (plus the Odoo 20 port).
 
 ### Proactive assistance (`mail_bot_odooclaw_*`)
 
@@ -613,7 +613,7 @@ For complete Doodba setup guides:
 - 📱 **[OdooClaw App](https://github.com/nicolasramos/odooclaw-app)**: Flutter mobile client (chat, artifacts, jobs, embedded Odoo)
 - 🔌 **[OdooClaw MCP](https://github.com/nicolasramos/odooclaw-mcp)**: standalone MCP server for Odoo 18 over stdio (PyPI: `odooclaw-mcp`)
 - 📦 **[OdooClaw Doodba Template](https://github.com/nicolasramos/odooclaw-doodba)**: stable deployment (v18.0.0) with **Local AI runtime option**
-- 🧩 **[Odoo Addons](https://github.com/nicolasramos/odoo-addons)**: `mail_bot_odooclaw` + area modules, `account_dynamic_rules`, `odooclaw_evolution`, `odooclaw_mcp` (Odoo 16.0/17.0/18.0/19.0)
+- 🧩 **[Odoo Addons](https://github.com/nicolasramos/odoo-addons)**: `mail_bot_odooclaw` + area modules, `account_dynamic_rules`, `odooclaw_evolution`, `odooclaw_mcp` (Odoo 16.0/17.0/18.0; the Odoo 20 port lives on branch `20.0`)
 - 🤗 **[HuggingFace Models](https://huggingface.co/nicolasramos)**: OdooClaw Light 1.2B (GGUF/MLX/Ollama) + Medium 2.6B (GGUF/MLX/Ollama) + OdooClaw Vision (GGUF/MLX)
 - 🌐 **[odooclaw.dev](https://odooclaw.dev)**: project website · **[nramos.dev](https://nramos.dev)**: blog and documentation
 
