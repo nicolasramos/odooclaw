@@ -438,6 +438,62 @@ test_patch_preserves_mode() {
 }
 
 # ============================================================================
+# NRA-6291 follow-up (UX review NRA-6305): documented commands must work
+# verbatim — the revert hint and the README blocks are user-facing contracts
+# ============================================================================
+
+# The installer is commonly run via `bash <(curl -sL ...)`, which leaves no
+# local install_native.sh on disk. A hint (or doc) telling the user to run
+# `bash install_native.sh --uninstall` therefore exits 127. The printed hint
+# must use the process-substitution form, which was measured working
+# (exit 0, full restore) against the merged main on 2026-12-13.
+test_uninstall_hint_curl_form() {
+  if grep -q 'bash install_native\.sh --uninstall' "$NATIVE_SCRIPT"; then
+    fail "native uninstall hint: works after a curl install" \
+      "found 'bash install_native.sh --uninstall' — no such file after a process-substitution install (exit 127)"
+    return
+  fi
+  if grep -q 'raw.githubusercontent.com/nicolasramos/odooclaw/main/scripts/install_native.sh) --uninstall' "$NATIVE_SCRIPT"; then
+    pass "native uninstall hint: works after a curl install (process-substitution form)"
+  else
+    fail "native uninstall hint: works after a curl install" \
+      "no process-substitution --uninstall hint found in $NATIVE_SCRIPT"
+  fi
+}
+
+# The README "Installation in Odoo" blocks are meant to be copy-pasted.
+# With --yes the installers require ODOO_PASSWORD and OPENAI_API_KEY (or
+# ODOOCLAW_LLM_API_KEY) and fail with exit 1 — after copying the gateway
+# tree — when those are missing. Every documented --yes block must carry them.
+test_readme_yes_blocks_have_secrets() {
+  local readme="$REPO_ROOT/README.md" section
+  if [ ! -f "$readme" ]; then
+    fail "README install blocks: carry required secrets" "no README at $readme"
+    return
+  fi
+  section="$(sed -n '/^### Installation in Odoo$/,/^Manual route/p' "$readme")"
+  if [ -z "$section" ]; then
+    fail "README install blocks: carry required secrets" \
+      "could not extract the 'Installation in Odoo' section"
+    return
+  fi
+  local missing="" pw_keys key_hits blocks
+  # Each documented --yes block must carry the secrets: require at least one
+  # occurrence per block, not a single mention somewhere in the section.
+  blocks="$(printf '%s' "$section" | grep -c -- '--yes --odoo-version')"
+  pw_keys="$(printf '%s' "$section" | grep -c 'ODOO_PASSWORD')"
+  key_hits="$(printf '%s' "$section" | grep -c 'OPENAI_API_KEY')"
+  [ "$blocks" -ge 2 ] || missing="${missing} yes_blocks=$blocks(expected>=2)"
+  [ "$pw_keys" -ge "$blocks" ] || missing="${missing} ODOO_PASSWORD x${pw_keys}"
+  [ "$key_hits" -ge "$blocks" ] || missing="${missing} OPENAI_API_KEY x${key_hits}"
+  if [ -z "$missing" ]; then
+    pass "README install blocks: carry required secrets ($blocks --yes blocks)"
+  else
+    fail "README install blocks: carry required secrets" "missing:${missing}"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -480,6 +536,8 @@ test_compose_include_idempotent
 test_native_addons_path_idempotent
 test_native_uninstall_reverts
 test_patch_preserves_mode
+test_uninstall_hint_curl_form
+test_readme_yes_blocks_have_secrets
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 
