@@ -179,6 +179,10 @@ func NewAgentInstance(
 		// The target Odoo series is session data: the generated modules'
 		// manifest version follows it unless a request overrides it.
 		devClient.TargetVersion = os.Getenv("ODOOCLAW_ODOO_VERSION")
+		// The proof of an applied change is recorded as an artifact in the same
+		// place the rest of them live (NRA-5685). Same base URL and credential
+		// the ledger is already called with.
+		devClient.ArtifactURL = odooURL
 		toolsRegistry.Register(tools.NewDevGetContextTool(devClient))
 		toolsRegistry.Register(tools.NewDevGetFieldsTool(devClient))
 		toolsRegistry.Register(tools.NewDevInspectViewTool(devClient))

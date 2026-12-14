@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nicolasramos/odooclaw/pkg/logger"
 )
 
 // DevClient talks to the OdooClaw Evolution HTTP API that lives inside the
@@ -26,6 +28,10 @@ type DevClient struct {
 	// single request can override it with target_version. Empty means the
 	// engine default (devModuleTargetDefault).
 	TargetVersion string
+	// ArtifactURL is where the proof of an applied change is recorded, as an
+	// Odoo artifact (NRA-5685). Empty means no artifact endpoint is configured
+	// and the proof is simply not written: the apply itself never depends on it.
+	ArtifactURL string
 }
 
 func NewDevClient(baseURL, token string) *DevClient {
@@ -521,6 +527,11 @@ func (t *DevApplyChangeTool) Execute(ctx context.Context, args map[string]any) *
 	detail, _ = t.client.Call(ctx, "/odooclaw_evolution/api/change", map[string]any{
 		"action": "detail", "change_id": changeID,
 	})
+	// The proof of what was applied is left as an artifact, so the evidence is
+	// findable later instead of living only in the output that scrolled away.
+	// A failure here is logged and ignored: the change is already written, and
+	// reporting the apply as failed would be a lie about something that happened.
+	t.recordApplyProof(ctx, changeID, result, detail)
 	data, err := json.MarshalIndent(map[string]any{
 		"change_id": changeID,
 		"status":    result["status"],
@@ -530,6 +541,65 @@ func (t *DevApplyChangeTool) Execute(ctx context.Context, args map[string]any) *
 		return ErrorResult(err.Error())
 	}
 	return NewToolResult(string(data))
+}
+
+// recordApplyProof stores the apply as a proof artifact (role=proof).
+//
+// The proof carries what the ledger already exposes: the change reference and
+// the module and version from its snapshot. Rows are not invented here — when
+// the ledger starts recording them they arrive in the snapshot and travel
+// through untouched, which is why the payload is passed on as it stands.
+func (t *DevApplyChangeTool) recordApplyProof(
+	ctx context.Context,
+	changeID int,
+	applyResult, detail map[string]any,
+) {
+	if t == nil || t.client == nil || strings.TrimSpace(t.client.ArtifactURL) == "" {
+		return
+	}
+	if applyResult == nil {
+		return
+	}
+	if status, _ := applyResult["status"].(string); status != "applied" {
+		// Only a real apply is evidence. A change that was already applied or
+		// rolled back says nothing about this call.
+		return
+	}
+	reference, _ := detail["reference"].(string)
+	if strings.TrimSpace(reference) == "" {
+		return
+	}
+	proof := map[string]any{"change_id": changeID}
+	var snapshot map[string]any
+	if raw, _ := detail["snapshot"].(string); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &snapshot); err == nil {
+			for _, key := range []string{"module", "version", "rows"} {
+				if value, ok := snapshot[key]; ok {
+					proof[key] = value
+				}
+			}
+		}
+	}
+	encoded, err := json.Marshal(proof)
+	if err != nil {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"name":             "Apply proof " + reference,
+		"content":          "<p>Applied " + reference + "</p>",
+		"artifact_role":    "proof",
+		"change_reference": reference,
+		"proof":            string(encoded),
+	})
+	if err != nil {
+		return
+	}
+	if res := postArtifact(ctx, t.client.ArtifactURL, t.client.token, t.client.http, body); res.IsError {
+		logger.WarnCF("tools", "could not record the apply proof", map[string]any{
+			"change_id": changeID,
+			"error":     res.ForLLM,
+		})
+	}
 }
 
 // DevDiffTool reads the change detail: the proposal and the recorded snapshot.
