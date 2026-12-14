@@ -88,11 +88,17 @@ func handleVoiceAttachment(
 		if toolResult.Err != nil {
 			errMsg = toolResult.Err.Error()
 		}
-		return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, errMsg)
+		// The server encodes failures as {"success": false, "message": reason}
+		// (NRA-6364); unwrap it so the user-facing notice carries the reason,
+		// not a JSON blob. Plain-text errors pass through untouched.
+		return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, failureReasonFromToolContent(errMsg))
 	}
 
-	transcript, language := parseVoiceTranscript(toolResult.ForLLM)
+	transcript, language, failureReason := parseVoiceTranscript(toolResult.ForLLM)
 	if transcript == "" {
+		if failureReason != "" {
+			return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, failureReason)
+		}
 		return "", errors.New("whisper-transcribe returned an empty transcript")
 	}
 
@@ -113,12 +119,18 @@ func handleVoiceAttachment(
 //	{"success": true, "text": "Hola...", "language": "es", "method": "whisper_api",
 //	 "message": "Transcription complete. Use this text as the user's message."}
 //
-// A plain-text answer is accepted too, so a future server version that returns
-// the transcript directly keeps working.
-func parseVoiceTranscript(raw string) (string, string) {
+// A failure answers with:
+//
+//	{"success": false, "message": "<reason>", "method": "..."}
+//
+// In that case the transcript is empty and failureReason carries the server's
+// message so the caller can tell the user WHY the note could not be transcribed
+// (NRA-6364, honest failure). A plain-text answer is accepted too, so a future
+// server version that returns the transcript directly keeps working.
+func parseVoiceTranscript(raw string) (text, language, failureReason string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", ""
+		return "", "", ""
 	}
 
 	if strings.HasPrefix(trimmed, "{") {
@@ -126,16 +138,55 @@ func parseVoiceTranscript(raw string) (string, string) {
 			Text     string `json:"text"`
 			Language string `json:"language"`
 			Success  *bool  `json:"success"`
+			Message  string `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
 			if payload.Success != nil && !*payload.Success {
-				return "", ""
+				return "", "", strings.TrimSpace(payload.Message)
 			}
-			return strings.TrimSpace(payload.Text), payload.Language
+			return strings.TrimSpace(payload.Text), payload.Language, ""
 		}
 	}
 
-	return trimmed, ""
+	return trimmed, "", ""
+}
+
+// failureReasonFromToolContent extracts the human-readable reason from a tool
+// error payload. The whisper-stt server encodes failures as JSON
+// ({"success": false, "message": reason}); anything else is returned as-is.
+func failureReasonFromToolContent(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "{") {
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
+			if reason := strings.TrimSpace(payload.Message); reason != "" {
+				return reason
+			}
+		}
+	}
+	return trimmed
+}
+
+// formatVoiceFailureNotice renders the honest-failure message for a voice-note
+// turn whose transcription failed (NRA-6364). It replaces the addon marker in
+// the user message and doubles as the empty-response fallback, so it must
+// never re-match voiceMarkerRe and must carry the reason verbatim.
+//
+// Spanish on purpose: this text is shown to the end user in Odoo Discuss chat,
+// exactly like formatVoiceTranscript (the gateway's chat copy is not routed
+// through the Odoo i18n machinery).
+func formatVoiceFailureNotice(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "unknown error"
+	}
+	return fmt.Sprintf(
+		"🎤 (Nota de voz no transcrita: %s. El usuario ha enviado un audio que no se pudo procesar. "+
+			"Respóndele que la nota de voz no se pudo transcribir y pídele que la vuelva a enviar o que la escriba.)",
+		reason,
+	)
 }
 
 // formatVoiceTranscript renders the transcript as the user's message, so the

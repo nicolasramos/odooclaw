@@ -994,21 +994,41 @@ func (al *AgentLoop) runAgentLoop(
 	// exhausts max_tool_iterations and answers nothing.
 	//
 	// Same deterministic pattern as handleInvoiceAttachment (step 3b below).
+	//
+	// NRA-6364 (honest failure): when the STT path cannot transcribe the note —
+	// tool error, failure payload, empty transcript, or no whisper tool at all —
+	// the marker-only message must NOT reach the model. It used to: the model
+	// improvised or ended the turn without content, and the user got the
+	// max_tool_iterations defaultResponse, blaming a parameter that was not
+	// involved. Now the user message becomes an explicit notice carrying the
+	// reason, and the same notice replaces defaultResponse as the
+	// empty-response fallback for this turn (safety net at step 5 below).
 	if voiceID, ok := findVoiceAttachment(opts.UserMessage); ok {
+		var failureReason string
+		voiceFailed := false
 		if hasWhisperTools(agent) {
 			transcript, err := handleVoiceAttachment(ctx, agent, voiceID, opts)
 			if err == nil {
 				opts.UserMessage = transcript
 			} else {
-				logger.WarnCF("agent", "STT deterministic path failed, falling back to LLM",
+				voiceFailed = true
+				failureReason = err.Error()
+				logger.WarnCF("agent", "STT deterministic path failed, replacing the marker with an explicit notice",
 					map[string]any{
 						"attachment_id": voiceID,
 						"error":         err.Error(),
 					})
 			}
 		} else {
+			voiceFailed = true
+			failureReason = "the whisper-stt transcription tool is not registered on this gateway"
 			logger.WarnCF("agent", "Voice note received but no whisper tool is registered",
 				map[string]any{"attachment_id": voiceID})
+		}
+		if voiceFailed {
+			notice := formatVoiceFailureNotice(failureReason)
+			opts.UserMessage = notice
+			opts.DefaultResponse = notice
 		}
 	}
 
