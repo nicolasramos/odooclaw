@@ -48,7 +48,7 @@ func TestSessionCloseAndSkillArchiveToolsAreRegistered(t *testing.T) {
 		t.Fatal("no default agent to inspect")
 	}
 
-	for _, name := range []string{"session_close", "skill_archive", "skill_write", "skill_patch"} {
+	for _, name := range []string{"session_close", "skill_archive", "skill_restore", "skill_write", "skill_patch"} {
 		if _, ok := agent.Tools.Get(name); !ok {
 			t.Fatalf("%s must be registered on every agent", name)
 		}
@@ -74,5 +74,8 @@ func TestSessionCloseToolRegisteredWithoutSelfImprovement(t *testing.T) {
 	}
 	if _, ok := agent.Tools.Get("skill_archive"); ok {
 		t.Fatal("skill_archive must not be registered without a skill store")
+	}
+	if _, ok := agent.Tools.Get("skill_restore"); ok {
+		t.Fatal("skill_restore must not be registered without a skill store")
 	}
 }
