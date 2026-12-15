@@ -931,8 +931,14 @@ test_doodba_env_file_mode_600() {
       INSTALL_BROWSER_COPILOT=0
       phase_generate_configs >/dev/null 2>&1
     ' _ "$DOODBA_SCRIPT" ) || errs="${errs} phase_generate_configs failed in the sandbox;"
-  # macOS stat -f %Lp, GNU stat -c %a
-  mode="$(stat -f %Lp "$scratch/.docker/odoo.env" 2>/dev/null || stat -c %a "$scratch/.docker/odoo.env" 2>/dev/null)"
+  # GNU stat FIRST: on Linux `stat -f` means FILESYSTEM and happily prints a
+  # full fs dump with exit 0 (that false-passed nothing / false-failed the CI
+  # run), while BSD stat -f %Lp is the format flag. Validate the digits and
+  # only then fall back to the BSD form.
+  mode="$(stat -c %a "$scratch/.docker/odoo.env" 2>/dev/null || true)"
+  case "$mode" in
+    ''|*[!0-9]*) mode="$(stat -f %Lp "$scratch/.docker/odoo.env" 2>/dev/null || true)" ;;
+  esac
   if [ "$mode" != "600" ]; then
     errs="${errs} .docker/odoo.env mode is ${mode:-unreadable}, expected 600 (the file holds ODOO_PASSWORD/OPENAI_API_KEY/reply token);"
   fi
