@@ -210,6 +210,23 @@ local edits) and reported.
    - Route B (gateway container on the Odoo host):
      `http://127.0.0.1:18790/webhook/odoo` (use the address your Odoo can
      reach the gateway on).
+
+   The same screen needs the reply token the module's webhook controller
+   checks (`X-OdooClaw-Token`). Without it, or with a value that does not
+   match the gateway's, every reply is rejected with
+   `401 "no security configuration"` (missing) or `401 "invalid token"`
+   (mismatch):
+
+   - Route A: `odooclaw.reply_token` = the value of the
+     `ODOOCLAW_REPLY_TOKEN` line in `.docker/odoo.env` (the installer
+     generated it; the file is `chmod 600`).
+   - Route B: already written by the installer, nothing to do. If the
+     installer warned that it could not reach Odoo, use the value of the
+     `ODOOCLAW_REPLY_TOKEN` line in `odooclaw-native.env`.
+   - Route C: any long random value (`openssl rand -hex 32`) here and the
+     same value in the gateway's `ODOOCLAW_REPLY_TOKEN`. Putting the
+     caller network in `odooclaw.allowed_ips` is an alternative to the
+     token.
 4. Start the gateway (route A: `docker compose -f prod.yaml -f odooclaw.yaml
    up -d`; route B: `docker compose -f odooclaw-native.yaml up -d --build`).
 5. Test in Discuss: open a conversation and type `@OdooClaw hello`.
@@ -242,6 +259,7 @@ local edits) and reported.
 | `[FAIL] odoo.conf not found at ...` (route B) | Pass `--odoo-conf <path>` to your Odoo configuration. |
 | `[FAIL] No install manifest ... found` | `--uninstall` must run from the directory where `install_native.sh` was executed. |
 | Module installs but the bot never answers | Check `odooclaw.webhook_url` (step 3 above) and that the gateway container is up (`docker compose ... ps`). |
+| Webhook answers `401 "no security configuration"` or `401 "invalid token"` | `odooclaw.reply_token` is missing or does not match the gateway's `ODOOCLAW_REPLY_TOKEN`. Set the same value on both sides (step 3 above). |
 
 ## Security notes
 

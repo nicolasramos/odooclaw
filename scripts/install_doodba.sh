@@ -632,6 +632,15 @@ phase_generate_configs() {
     cp "$env_file" "${env_file}.bak.$(date +%s)"
     log "Existing ${env_file} backed up."
 
+    # NRA-6291 r7 (N2): capture the existing reply token BEFORE the block
+    # removal below, so a re-run reuses it instead of rotating it away from
+    # the Odoo-side parameter (this route has no XML-RPC auto-config that
+    # could re-mirror a new value).
+    if grep -q "^ODOOCLAW_REPLY_TOKEN=" "$env_file"; then
+      CFG_REPLY_TOKEN_PREV="$(sed -nE 's/^ODOOCLAW_REPLY_TOKEN=(.*)$/\1/p' "$env_file" | head -1)"
+      log "Reusing existing ODOOCLAW_REPLY_TOKEN (not rotating on re-run)."
+    fi
+
     # Remove old OdooClaw block if present (idempotent)
     if grep -q "# OdooClaw Settings" "$env_file"; then
       log "Removing old OdooClaw settings block from ${env_file}..."
@@ -647,7 +656,10 @@ phase_generate_configs() {
   # Odoo-side parameter odooclaw.reply_token is mirrored by the printed
   # post-install step (the Doodba Odoo has no stable host-side URL from the
   # installer, so there is no XML-RPC auto-config on this route).
-  if command -v openssl >/dev/null 2>&1; then
+  # NRA-6291 r7 (N2): reuse the token captured above when present.
+  if [ -n "${CFG_REPLY_TOKEN_PREV:-}" ]; then
+    CFG_REPLY_TOKEN="$CFG_REPLY_TOKEN_PREV"
+  elif command -v openssl >/dev/null 2>&1; then
     CFG_REPLY_TOKEN="$(openssl rand -hex 32)"
   else
     CFG_REPLY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"

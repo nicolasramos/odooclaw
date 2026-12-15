@@ -811,6 +811,106 @@ test_doodba_token_and_restricted_publish() {
 }
 
 # ============================================================================
+# NRA-6291 r7 — INSTALL_GUIDE.md must document the reply token for ALL routes
+# (route C has no installer: the guide is its only instruction) and the
+# troubleshooting table must diagnose the 401 correctly.
+# ============================================================================
+test_guide_reply_token_r7() {
+  local g="$REPO_ROOT/odooclaw/docs/INSTALL_GUIDE.md" errs=""
+  if [ ! -f "$g" ]; then
+    fail "guide: reply token documented for routes A/B/C + 401 troubleshooting row (r7)" "INSTALL_GUIDE.md not found at $g"
+    return
+  fi
+  grep -q 'odooclaw\.reply_token' "$g" \
+    || errs="${errs} guide never mentions the odooclaw.reply_token parameter;"
+  grep -q 'ODOOCLAW_REPLY_TOKEN' "$g" \
+    || errs="${errs} guide never mentions ODOOCLAW_REPLY_TOKEN;"
+  grep -qF -- '.docker/odoo.env' "$g" \
+    || errs="${errs} route A variant missing: no .docker/odoo.env reference;"
+  grep -qF -- 'nothing to do' "$g" \
+    || errs="${errs} route B variant missing: no 'nothing to do' (auto-written by installer);"
+  grep -qF -- 'odooclaw-native.env' "$g" \
+    || errs="${errs} route B fallback missing: no odooclaw-native.env reference;"
+  grep -qF -- 'openssl rand -hex 32' "$g" \
+    || errs="${errs} route C variant missing: no 'openssl rand -hex 32' instruction;"
+  grep -qF -- 'odooclaw.allowed_ips' "$g" \
+    || errs="${errs} route C: allowed_ips alternative not mentioned;"
+  grep -qF -- '401 "no security configuration"' "$g" \
+    || errs="${errs} troubleshooting: no 401 'no security configuration' row;"
+  grep -qF -- '401 "invalid token"' "$g" \
+    || errs="${errs} troubleshooting: no 401 'invalid token' row;"
+  grep -qF -- 'Module installs but the bot never answers' "$g" \
+    || errs="${errs} troubleshooting: the existing 'bot never answers' row was removed (must stay);"
+  if [ -z "$errs" ]; then
+    pass "guide: reply token documented for routes A/B/C + 401 troubleshooting row (r7)"
+  else
+    fail "guide: reply token documented for routes A/B/C + 401 troubleshooting row (r7)" "$errs"
+  fi
+}
+
+# ============================================================================
+# NRA-6291 r7 N1 — ODOO_HOST_URL is the documented escape hatch when the
+# derived host-side URL does not work; it must appear in usage().
+# ============================================================================
+test_native_usage_documents_host_url() {
+  local out errs=""
+  out="$(bash "$NATIVE_SCRIPT" --help 2>&1)" || errs="${errs} --help exited non-zero;"
+  if ! printf '%s' "$out" | grep -q 'ODOO_HOST_URL'; then
+    errs="${errs} usage() does not document ODOO_HOST_URL (invisible escape hatch);"
+  fi
+  if [ -z "$errs" ]; then
+    pass "native: --help documents ODOO_HOST_URL (r7 N1)"
+  else
+    fail "native: --help documents ODOO_HOST_URL (r7 N1)" "$errs"
+  fi
+}
+
+# ============================================================================
+# NRA-6291 r7 N2 — re-running the doodba generator must REUSE an existing
+# ODOOCLAW_REPLY_TOKEN instead of rotating it away from the Odoo-side
+# parameter (this route has no XML-RPC auto-config to re-mirror it).
+# Functional: seed a known token, run phase_generate_configs twice.
+# ============================================================================
+test_doodba_token_reuse_on_rerun() {
+  local scratch errs="" tok count
+  local seed="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  scratch="$(mktemp -d)"
+  mkdir -p "$scratch/.docker" "$scratch/odooclaw/config"
+  # Seed the file exactly like a previous real run left it: the token line
+  # lives INSIDE the OdooClaw block (that block is what gets removed on
+  # re-runs), so a re-run that does not capture the token first loses it.
+  printf '# OdooClaw Settings\nODOOCLAW_REPLY_TOKEN=%s\n# End OdooClaw Settings\n' "$seed" \
+    > "$scratch/.docker/odoo.env"
+  ( cd "$scratch" && bash -c '
+      source "$1"
+      CFG_ODOO_DB="ddb"
+      CFG_ODOO_USER="admin"
+      CFG_ODOO_PASS="dummy"
+      CFG_LLM_API_KEY="sk-dummy"
+      CFG_LLM_API_BASE="https://api.example.test/v1"
+      CFG_LLM_PROVIDER="openai"
+      CFG_LLM_MODEL="gpt-4o-mini"
+      INSTALL_BROWSER_COPILOT=0
+      phase_generate_configs >/dev/null 2>&1
+      phase_generate_configs >/dev/null 2>&1
+    ' _ "$DOODBA_SCRIPT" ) || errs="${errs} phase_generate_configs failed in the sandbox;"
+  count="$(grep -c '^ODOOCLAW_REPLY_TOKEN=' "$scratch/.docker/odoo.env" 2>/dev/null)" || count=0
+  tok="$(grep '^ODOOCLAW_REPLY_TOKEN=' "$scratch/.docker/odoo.env" 2>/dev/null | head -1 | cut -d= -f2)"
+  if [ "$count" != "1" ]; then
+    errs="${errs} expected exactly 1 ODOOCLAW_REPLY_TOKEN line after two runs, got ${count};"
+  fi
+  if [ "$tok" != "$seed" ]; then
+    errs="${errs} token was rotated on re-run (seeded value not preserved) — Odoo would keep the old one and answer 401;"
+  fi
+  rm -rf "$scratch"
+  if [ -z "$errs" ]; then
+    pass "doodba: re-run reuses the existing reply token, does not rotate (r7 N2)"
+  else
+    fail "doodba: re-run reuses the existing reply token, does not rotate (r7 N2)" "$errs"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -863,6 +963,9 @@ test_native_anthropic_provider_wiring
 test_doodba_gateway_bind_and_anthropic
 test_native_post_install_host_url
 test_doodba_token_and_restricted_publish
+test_guide_reply_token_r7
+test_native_usage_documents_host_url
+test_doodba_token_reuse_on_rerun
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 

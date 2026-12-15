@@ -123,6 +123,11 @@ Environment variables (used with --yes):
   ODOOCLAW_LLM_API_BASE   API base URL                  (provider default)
   ODOOCLAW_LLM_API_KEY    LLM API key; falls back to
   OPENAI_API_KEY          OPENAI_API_KEY                (required)
+  ODOO_HOST_URL           Host-side URL the installer uses for its own
+                          Odoo calls (reply-token auto-config). Default:
+                          derived from --odoo-url, e.g.
+                          http://127.0.0.1:8069. Set it when Odoo is not
+                          reachable on that derived address.
 
 Post-install (the script does NOT do these for you):
   1. Restart your Odoo service so the new addons_path takes effect.
