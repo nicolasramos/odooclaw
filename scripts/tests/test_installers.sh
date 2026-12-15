@@ -543,6 +543,27 @@ test_readme_odoo19_row_acknowledges_repurpose() {
   pass "README version table: Odoo 19 row acknowledges the repurpose"
 }
 
+# account_dynamic_rules is NOT ported to Odoo 20: on odoo-addons @20.0 its
+# manifest still says 19.0.1.0.3 with the phantom account_fiscal_position
+# dependency, and the upstream README @20.0 states "not ported to 20.0"
+# in writing (branch note + module table). Any README line that mentions
+# account_dynamic_rules next to an Odoo 20 claim must say "not ported"
+# (NRA-6406, r3 UX blocker: AC5 again).
+test_readme_account_dynamic_rules_20_honest() {
+  local readme="$REPO_ROOT/README.md" bad
+  if [ ! -f "$readme" ]; then
+    fail "README account_dynamic_rules: Odoo 20 claims honest" "no README at $readme"
+    return
+  fi
+  bad="$(grep -n 'account_dynamic_rules' "$readme" | grep -E '20\.0|Odoo 20' | grep -v 'not ported')"
+  if [ -n "$bad" ]; then
+    fail "README account_dynamic_rules: Odoo 20 claims honest" \
+      "line(s) mention Odoo 20 without 'not ported': $bad"
+    return
+  fi
+  pass "README account_dynamic_rules: Odoo 20 claims honest (every 20.x mention says not ported)"
+}
+
 # ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
@@ -590,6 +611,7 @@ test_uninstall_hint_curl_form
 test_readme_yes_blocks_have_secrets
 test_readme_no_stale_odoo19_claims
 test_readme_odoo19_row_acknowledges_repurpose
+test_readme_account_dynamic_rules_20_honest
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 
