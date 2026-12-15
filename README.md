@@ -515,6 +515,7 @@ Manual route (no script):
 4. Go to **Apps**, click on "Update Apps List".
 5. Search for `OdooClaw` and install the **OdooClaw AI Bot** module.
 6. **Additional Configuration:** Go to Settings > Technical > System Parameters and verify/create the key `odooclaw.webhook_url` with the value `http://odooclaw:18790/webhook/odoo`.
+7. **Reply-token handshake (default-deny controller):** also create `odooclaw.reply_token` with any long random value (e.g. the output of `openssl rand -hex 32`) and configure the gateway to send the same value in the `X-OdooClaw-Token` header (env `ODOOCLAW_REPLY_TOKEN`) — or alternatively put the caller network in `odooclaw.allowed_ips`. Without one of the two, the module rejects webhook calls with `401 "no security configuration"`. The `install_native.sh` script generates the token, writes it to the gateway env and tries to set the Odoo parameter automatically; the manual and Doodba routes need this step by hand.
 
 ---
 
@@ -594,7 +595,7 @@ If your local Doodba project is in a path like `/Users/nramos/DEV/doodba-18`, th
 1. Keep OdooClaw source in your Doodba workspace so Compose can build it.
 2. Add `odooclaw` service to `devel.yaml` (or `prod.yaml`) with internal URL `ODOO_URL=http://odoo:8069`.
 3. Store secrets in `.docker/odoo.env` (never commit API keys).
-4. Set Odoo system parameter `odooclaw.webhook_url` to `http://odooclaw:18790/webhook/odoo`.
+4. Set Odoo system parameter `odooclaw.webhook_url` to `http://odooclaw:18790/webhook/odoo`, and `odooclaw.reply_token` to the same value as `ODOOCLAW_REPLY_TOKEN` in `.docker/odoo.env` (the gateway sends it as `X-OdooClaw-Token`; without it the module answers `401 "no security configuration"`).
 5. Rebuild only changed services:
 
 ```bash
