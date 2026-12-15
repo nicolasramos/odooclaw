@@ -231,8 +231,12 @@ llm_provider_defaults() {
   local provider="$1"
   DEFAULT_MODEL="gpt-4o-mini"
   DEFAULT_BASE="https://api.openai.com/v1"
+  # Model names and API bases must be resolvable by the gateway (the
+  # ModelList registry in odooclaw/pkg/config/defaults.go): an unknown model
+  # kills startup with "model ... not found in model_list or providers"
+  # (NRA-6291 verify D2). claude-sonnet-4-20250514 is in no registry entry.
   case "$provider" in
-    anthropic)   DEFAULT_MODEL="claude-sonnet-4-20250514"; DEFAULT_BASE="https://api.anthropic.com" ;;
+    anthropic)   DEFAULT_MODEL="claude-sonnet-4.6"; DEFAULT_BASE="https://api.anthropic.com/v1" ;;
     openrouter)  DEFAULT_MODEL="openai/gpt-4o-mini"; DEFAULT_BASE="https://openrouter.ai/api/v1" ;;
     groq)        DEFAULT_MODEL="llama-3.3-70b-versatile"; DEFAULT_BASE="https://api.groq.com/openai/v1" ;;
     ollama)      DEFAULT_MODEL="llama3"; DEFAULT_BASE="http://host.docker.internal:11434/v1" ;;
@@ -660,10 +664,21 @@ phase_generate_configs() {
     echo "ODOOCLAW_AGENTS_DEFAULTS_MODEL=${CFG_LLM_MODEL}"
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_KEY=\${OPENAI_API_KEY}"
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_BASE=\${OPENAI_API_BASE}"
+    if [ "$CFG_LLM_PROVIDER" = "anthropic" ]; then
+      echo "# NRA-6291 verify D2: wire the anthropic provider slots — without them the"
+      echo "# gateway model-list conversion produces no anthropic entry and startup dies."
+      echo "ODOOCLAW_PROVIDERS_ANTHROPIC_API_KEY=\${OPENAI_API_KEY}"
+      echo "ODOOCLAW_PROVIDERS_ANTHROPIC_API_BASE=\${OPENAI_API_BASE}"
+    fi
     echo "ODOOCLAW_CHANNELS_ODOO_ENABLED=true"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo"
+    echo "# NRA-6291 verify D1/D4: the gateway shared HTTP server binds 127.0.0.1:18790"
+    echo "# by default; without these keys the published compose port answers"
+    echo "# connection refused (same defect as the native installer, fixed there)."
+    echo "ODOOCLAW_GATEWAY_HOST=0.0.0.0"
+    echo "ODOOCLAW_GATEWAY_PORT=18790"
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM="
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS=false"
     echo "ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID="
@@ -826,6 +841,10 @@ services:
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo
+      # NRA-6291 verify D1/D4: gateway bind — compose `environment:` wins over
+      # env_file, so both carry the keys (mirrors .docker/odoo.env above).
+      - ODOOCLAW_GATEWAY_HOST=0.0.0.0
+      - ODOOCLAW_GATEWAY_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM=${ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM:-}
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS=${ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS:-false}
       - ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID=${ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID:-}

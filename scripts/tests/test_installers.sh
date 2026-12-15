@@ -6,6 +6,8 @@
 #   AC1  CLI contract: --help / --version / unknown flag exit codes
 #   AC2  --dry-run creates and modifies nothing
 #   AC3  compose-include integration is idempotent (unit level)
+#   AC8  gateway config wiring in the generated files (bind address, reply
+#        token, anthropic provider slots) — verify FAIL 2026-12-15
 #   AC11 mutation self-check: this harness must go RED when a script is
 #        broken on purpose (a test that cannot fail protects nothing)
 #   AC12 negative paths fail readably with a non-zero exit code
@@ -565,6 +567,150 @@ test_readme_account_dynamic_rules_20_honest() {
 }
 
 # ============================================================================
+# AC8 — native installer wires the gateway bind address and reply token
+# (verify FAIL 2026-12-15 D1/D5: the gateway binds 127.0.0.1:18790 by
+# default, so the published compose port answers "connection refused"; and
+# the module controller is default-deny until the Odoo parameter
+# odooclaw.reply_token matches the gateway's ODOOCLAW_REPLY_TOKEN)
+# ============================================================================
+test_native_gateway_env_wiring() {
+  local scratch rc env compose published tok errs
+  scratch="$TMP_ROOT/native-gateway-env"
+  mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/gateway"
+  printf 'addons_path = /srv/odoo/addons\n' > "$scratch/odoo.conf"
+  ( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
+    export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
+    export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
+    export ADDONS_DIR_ABS="$scratch/addons" GATEWAY_DIR="$scratch/gateway"
+    export WEBHOOK_PORT=18790 ODOO_URL="http://host.docker.internal:8069"
+    export ODOO_VERSION="18.0" COPIED_PATHS=""
+    phase_configure
+    phase_patch_conf_and_generate ) > "$TMP_ROOT/native-gateway-env.out" 2>&1; rc=$?
+  env="$scratch/odooclaw-native.env"
+  compose="$scratch/odooclaw-native.yaml"
+  published="$(grep -oE '127\.0\.0\.1:[0-9]+:[0-9]+' "$compose" 2>/dev/null | head -1)"
+  tok="$(grep -m1 '^ODOOCLAW_REPLY_TOKEN=' "$env" 2>/dev/null | cut -d= -f2-)"
+  errs=""
+  [ "$rc" -eq 0 ] || errs="${errs} generation rc=$rc;"
+  grep -q '^ODOOCLAW_GATEWAY_HOST=0.0.0.0$' "$env" 2>/dev/null || errs="${errs} env: no ODOOCLAW_GATEWAY_HOST=0.0.0.0;"
+  grep -q '^ODOOCLAW_GATEWAY_PORT=18790$' "$env" 2>/dev/null || errs="${errs} env: no ODOOCLAW_GATEWAY_PORT=18790;"
+  [ "$published" = "127.0.0.1:18790:18790" ] || errs="${errs} compose publish='$published' (want 127.0.0.1:18790:18790);"
+  if [ "${#tok}" -eq 64 ] && printf '%s' "$tok" | grep -qE '^[0-9a-f]{64}$'; then
+    : # token ok
+  else
+    errs="${errs} env: no 64-hex ODOOCLAW_REPLY_TOKEN (len=${#tok});"
+  fi
+  if [ -z "$errs" ]; then
+    pass "native env: gateway binds 0.0.0.0:18790 == compose publish + 64-hex reply token (AC8)"
+  else
+    fail "native env: gateway binds 0.0.0.0:18790 == compose publish + 64-hex reply token (AC8)" \
+      "$errs out=$(tail -c 200 "$TMP_ROOT/native-gateway-env.out")"
+  fi
+}
+
+# ============================================================================
+# AC8 — anthropic provider: default model must exist in the gateway model
+# registry (verify D2: claude-sonnet-4-20250514 is in no ModelList, so
+# GetModelConfig kills startup) and the provider env slots must be wired
+# (ConvertProvidersToModelList needs ODOOCLAW_PROVIDERS_ANTHROPIC_* to
+# produce an anthropic entry at all)
+# ============================================================================
+test_native_anthropic_provider_wiring() {
+  local scratch rc env model base errs
+  local defaults="$REPO_ROOT/odooclaw/pkg/config/defaults.go"
+  scratch="$TMP_ROOT/native-anthropic"
+  mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/gateway"
+  printf 'addons_path = /srv/odoo/addons\n' > "$scratch/odoo.conf"
+  model="$( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    llm_provider_defaults anthropic
+    printf '%s' "$DEFAULT_MODEL" )"
+  base="$( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"
+    llm_provider_defaults anthropic
+    printf '%s' "$DEFAULT_BASE" )"
+  errs=""
+  [ -n "$model" ] || errs="${errs} no DEFAULT_MODEL for anthropic;"
+  [ -n "$base" ] || errs="${errs} no DEFAULT_BASE for anthropic;"
+  if [ -n "$model" ]; then
+    grep -q "ModelName: \"${model}\"" "$defaults" 2>/dev/null \
+      || errs="${errs} anthropic default model '$model' not in defaults.go ModelList;"
+  fi
+  ( cd "$scratch" && set -u
+    # shellcheck source=/dev/null
+    source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
+    export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
+    export ODOOCLAW_LLM_PROVIDER="anthropic"
+    export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
+    export ADDONS_DIR_ABS="$scratch/addons" GATEWAY_DIR="$scratch/gateway"
+    export WEBHOOK_PORT=18790 ODOO_URL="http://host.docker.internal:8069"
+    export ODOO_VERSION="18.0" COPIED_PATHS=""
+    phase_configure
+    phase_patch_conf_and_generate ) > "$TMP_ROOT/native-anthropic.out" 2>&1; rc=$?
+  [ "$rc" -eq 0 ] || errs="${errs} anthropic generation rc=$rc;"
+  env="$scratch/odooclaw-native.env"
+  # shellcheck disable=SC2016  # the literal ${OPENAI_*} must NOT expand — that is the wiring under test
+  grep -qF 'ODOOCLAW_PROVIDERS_ANTHROPIC_API_KEY=${OPENAI_API_KEY}' "$env" 2>/dev/null \
+    || errs="${errs} env: no ODOOCLAW_PROVIDERS_ANTHROPIC_API_KEY wiring;"
+  # shellcheck disable=SC2016  # literal ${OPENAI_API_BASE} reference, expanded by docker compose at runtime
+  grep -qF 'ODOOCLAW_PROVIDERS_ANTHROPIC_API_BASE=${OPENAI_API_BASE}' "$env" 2>/dev/null \
+    || errs="${errs} env: no ODOOCLAW_PROVIDERS_ANTHROPIC_API_BASE wiring;"
+  if [ -n "$model" ]; then
+    grep -q "^ODOOCLAW_AGENTS_DEFAULTS_MODEL=${model}$" "$env" 2>/dev/null \
+      || errs="${errs} env: AGENTS_DEFAULTS_MODEL != registry-resolvable model;"
+  fi
+  if [ -z "$errs" ]; then
+    pass "native anthropic: registry-resolvable default model + provider env wiring (D2)"
+  else
+    fail "native anthropic: registry-resolvable default model + provider env wiring (D2)" \
+      "$errs out=$(tail -c 200 "$TMP_ROOT/native-anthropic.out")"
+  fi
+}
+
+# ============================================================================
+# AC8 — doodba generator: the gateway bind keys must reach BOTH .docker/odoo.env
+# and the compose environment list (verify D4: same 127.0.0.1 bind defect as
+# native; compose `environment:` wins over env_file, so both need the keys)
+# and the anthropic default model must be registry-resolvable (D2).
+# Static guards: the doodba path is not the E2E blocker path and a full
+# functional run would need a whole fake Doodba project.
+# ============================================================================
+test_doodba_gateway_bind_and_anthropic() {
+  local s="$DOODBA_SCRIPT" model errs=""
+  local defaults="$REPO_ROOT/odooclaw/pkg/config/defaults.go"
+  # env block appended to .docker/odoo.env
+  grep -q 'echo "ODOOCLAW_GATEWAY_HOST=0.0.0.0"' "$s" \
+    || errs="${errs} env block: no ODOOCLAW_GATEWAY_HOST=0.0.0.0;"
+  grep -q 'echo "ODOOCLAW_GATEWAY_PORT=18790"' "$s" \
+    || errs="${errs} env block: no ODOOCLAW_GATEWAY_PORT=18790;"
+  # compose environment list (quoted heredoc — compose-time literals)
+  grep -qF -- '- ODOOCLAW_GATEWAY_HOST=0.0.0.0' "$s" \
+    || errs="${errs} compose: no '- ODOOCLAW_GATEWAY_HOST=0.0.0.0' entry;"
+  grep -qF -- '- ODOOCLAW_GATEWAY_PORT=18790' "$s" \
+    || errs="${errs} compose: no '- ODOOCLAW_GATEWAY_PORT=18790' entry;"
+  # anthropic default model must exist in the gateway registry
+  model="$( cd "$TMP_ROOT" && set -u
+    # shellcheck source=/dev/null
+    source "$s"
+    llm_provider_defaults anthropic
+    printf '%s' "$DEFAULT_MODEL" )"
+  if [ -z "$model" ]; then
+    errs="${errs} no DEFAULT_MODEL for anthropic;"
+  elif ! grep -q "ModelName: \"${model}\"" "$defaults" 2>/dev/null; then
+    errs="${errs} anthropic default model '$model' not in defaults.go ModelList;"
+  fi
+  if [ -z "$errs" ]; then
+    pass "doodba: gateway bind keys in env block + compose, anthropic model in registry (D1/D2/D4)"
+  else
+    fail "doodba: gateway bind keys in env block + compose, anthropic model in registry (D1/D2/D4)" "$errs"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -612,6 +758,9 @@ test_readme_yes_blocks_have_secrets
 test_readme_no_stale_odoo19_claims
 test_readme_odoo19_row_acknowledges_repurpose
 test_readme_account_dynamic_rules_20_honest
+test_native_gateway_env_wiring
+test_native_anthropic_provider_wiring
+test_doodba_gateway_bind_and_anthropic
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 
