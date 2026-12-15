@@ -581,6 +581,10 @@ test_native_gateway_env_wiring() {
   ( cd "$scratch" && set -u
     # shellcheck source=/dev/null
     source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
+    # The exports below MUST stay local to this ( … ) subshell — the isolation
+    # is the point (SC2030/SC2031 are info-level "change is local" notes and
+    # CI runs shellcheck bare, so they are silenced here deliberately).
+    # shellcheck disable=SC2030,SC2031
     export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
     export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
     export ADDONS_DIR_ABS="$scratch/addons" GATEWAY_DIR="$scratch/gateway"
@@ -643,6 +647,8 @@ test_native_anthropic_provider_wiring() {
   ( cd "$scratch" && set -u
     # shellcheck source=/dev/null
     source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
+    # Exports intentionally local to this subshell (see SC2030/SC2031 note above).
+    # shellcheck disable=SC2030,SC2031
     export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
     export ODOOCLAW_LLM_PROVIDER="anthropic"
     export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
