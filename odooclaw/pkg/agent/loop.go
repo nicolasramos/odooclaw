@@ -1000,9 +1000,12 @@ func (al *AgentLoop) runAgentLoop(
 	// the marker-only message must NOT reach the model. It used to: the model
 	// improvised or ended the turn without content, and the user got the
 	// max_tool_iterations defaultResponse, blaming a parameter that was not
-	// involved. Now the user message becomes an explicit notice carrying the
-	// reason, and the same notice replaces defaultResponse as the
-	// empty-response fallback for this turn (safety net at step 5 below).
+	// involved. Now the message shown to the model becomes an explicit prompt
+	// carrying the raw reason, and defaultResponse is replaced by a short
+	// human Spanish sentence with only a failure category — the raw reason
+	// goes to the log (safety net at step 5 below; review r1: one string used
+	// to serve both audiences, so a silent model showed José an English
+	// technical dump with instructions addressed to the LLM).
 	if voiceID, ok := findVoiceAttachment(opts.UserMessage); ok {
 		var failureReason string
 		voiceFailed := false
@@ -1013,7 +1016,7 @@ func (al *AgentLoop) runAgentLoop(
 			} else {
 				voiceFailed = true
 				failureReason = err.Error()
-				logger.WarnCF("agent", "STT deterministic path failed, replacing the marker with an explicit notice",
+				logger.WarnCF("agent", "STT deterministic path failed; the model gets the reason prompt, the user a human notice (raw reason in this log)",
 					map[string]any{
 						"attachment_id": voiceID,
 						"error":         err.Error(),
@@ -1023,12 +1026,14 @@ func (al *AgentLoop) runAgentLoop(
 			voiceFailed = true
 			failureReason = "the whisper-stt transcription tool is not registered on this gateway"
 			logger.WarnCF("agent", "Voice note received but no whisper tool is registered",
-				map[string]any{"attachment_id": voiceID})
+				map[string]any{"attachment_id": voiceID, "error": failureReason})
 		}
 		if voiceFailed {
-			notice := formatVoiceFailureNotice(failureReason)
-			opts.UserMessage = notice
-			opts.DefaultResponse = notice
+			// Two audiences, one failure: the model gets the full prompt with
+			// the raw reason; the user gets a short human sentence with only
+			// the category. The raw reason is in the log lines above.
+			opts.UserMessage = formatVoiceFailureNotice(failureReason)
+			opts.DefaultResponse = formatVoiceUserNotice(failureReason)
 		}
 	}
 

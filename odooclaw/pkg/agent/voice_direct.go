@@ -169,14 +169,15 @@ func failureReasonFromToolContent(content string) string {
 	return trimmed
 }
 
-// formatVoiceFailureNotice renders the honest-failure message for a voice-note
+// formatVoiceFailureNotice renders the honest-failure PROMPT for a voice-note
 // turn whose transcription failed (NRA-6364). It replaces the addon marker in
-// the user message and doubles as the empty-response fallback, so it must
-// never re-match voiceMarkerRe and must carry the reason verbatim.
+// the message shown to the model, so it must never re-match voiceMarkerRe and
+// must carry the raw reason verbatim: the model needs it to explain the failure
+// in its own words.
 //
-// Spanish on purpose: this text is shown to the end user in Odoo Discuss chat,
-// exactly like formatVoiceTranscript (the gateway's chat copy is not routed
-// through the Odoo i18n machinery).
+// This string is addressed TO THE MODEL, never shown to the user: when the
+// model stays silent it must not become the reply (review r1) — that audience
+// gets formatVoiceUserNotice instead, and the raw reason only goes to the log.
 func formatVoiceFailureNotice(reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -186,6 +187,46 @@ func formatVoiceFailureNotice(reason string) string {
 		"🎤 (Nota de voz no transcrita: %s. El usuario ha enviado un audio que no se pudo procesar. "+
 			"Respóndele que la nota de voz no se pudo transcribir y pídele que la vuelva a enviar o que la escriba.)",
 		reason,
+	)
+}
+
+// voiceFailureCategory maps a raw failure reason to one short Spanish category
+// for the end user (NRA-6364 review r1: the raw technical dump — tool names,
+// pip instructions, English errno text — goes to the log only). Order matters:
+// availability and emptiness are more specific than connectivity.
+func voiceFailureCategory(reason string) string {
+	r := strings.ToLower(reason)
+	switch {
+	case strings.Contains(r, "not registered") ||
+		strings.Contains(r, "backend not installed") ||
+		strings.Contains(r, "backend_missing"):
+		return "la transcripción no está disponible en este servidor"
+	case strings.Contains(r, "empty transcript") ||
+		strings.Contains(r, "empty text"):
+		return "el audio está vacío o no se puede escuchar"
+	case strings.Contains(r, "connection refused") ||
+		strings.Contains(r, "timeout") ||
+		strings.Contains(r, "unreachable") ||
+		strings.Contains(r, "no such host") ||
+		strings.Contains(r, "api error") ||
+		strings.Contains(r, "network"):
+		return "el servicio de transcripción no responde"
+	default:
+		return "no se ha podido procesar el audio"
+	}
+}
+
+// formatVoiceUserNotice renders the human, audience-correct FALLBACK for a
+// failed voice-note turn (NRA-6364 review r1). It is what the user sees when
+// the model ends the turn without content, so it must: address the person in
+// second person (never "El usuario"), contain no instructions to the model
+// ("Respóndele"), no install terms ("pip", "STT_PROVIDER"), no raw English
+// technical reason, and never re-match voiceMarkerRe. One short sentence plus
+// one Spanish category; the raw reason stays in the gateway log.
+func formatVoiceUserNotice(reason string) string {
+	return fmt.Sprintf(
+		"🎤 No he podido escuchar tu nota de voz (%s). ¿Me la escribes o la vuelves a enviar?",
+		voiceFailureCategory(reason),
 	)
 }
 

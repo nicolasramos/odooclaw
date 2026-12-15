@@ -103,18 +103,28 @@ func TestVoiceTurnHonestFailure(t *testing.T) {
 		wantSeen    []string
 		notWantSeen []string
 	}{
+		// NRA-6364 review r1 (UX): the user-visible fallback must speak TO the
+		// person, not to the model. The raw technical reason goes to the log;
+		// the user gets a short human Spanish sentence with a category only.
+		// notWantFinal carries the reviewer's exact negative list: model
+		// instructions ("Respóndele", "El usuario") and install terms
+		// ("pip", "STT_PROVIDER") must never reach the user.
 		{
 			name: "STT tool errors and the model stays silent",
 			whisperTool: tools.ErrorResult(
 				`{"success": false, "message": "Whisper API error: connection refused"}`),
 			modelReply: "",
 			wantFinal: []string{
-				"Nota de voz no transcrita",
-				"connection refused",
+				"No he podido escuchar tu nota de voz",
+				"el servicio de transcripción no responde",
 			},
-			notWantFinal: []string{"max_tool_iterations", "I've completed processing", voiceMarkerFragment},
-			wantSeen:     []string{"Nota de voz no transcrita", "connection refused"},
-			notWantSeen:  []string{voiceMarkerFragment},
+			notWantFinal: []string{
+				"max_tool_iterations", "I've completed processing", voiceMarkerFragment,
+				"Respóndele", "El usuario", "pip", "STT_PROVIDER",
+				"connection refused", "Nota de voz no transcrita",
+			},
+			wantSeen:    []string{"Nota de voz no transcrita", "connection refused"},
+			notWantSeen: []string{voiceMarkerFragment},
 		},
 		{
 			name: "STT answers success:false without setting the error flag",
@@ -122,12 +132,16 @@ func TestVoiceTurnHonestFailure(t *testing.T) {
 				`{"success": false, "message": "faster-whisper backend not installed", "method": ""}`),
 			modelReply: "",
 			wantFinal: []string{
-				"Nota de voz no transcrita",
-				"backend not installed",
+				"No he podido escuchar tu nota de voz",
+				"la transcripción no está disponible en este servidor",
 			},
-			notWantFinal: []string{"max_tool_iterations", "I've completed processing", voiceMarkerFragment},
-			wantSeen:     []string{"Nota de voz no transcrita", "backend not installed"},
-			notWantSeen:  []string{voiceMarkerFragment},
+			notWantFinal: []string{
+				"max_tool_iterations", "I've completed processing", voiceMarkerFragment,
+				"Respóndele", "El usuario", "pip", "STT_PROVIDER",
+				"backend not installed", "Nota de voz no transcrita",
+			},
+			wantSeen:    []string{"Nota de voz no transcrita", "backend not installed"},
+			notWantSeen: []string{voiceMarkerFragment},
 		},
 		{
 			name: "STT answers success:true with an empty transcript",
@@ -135,21 +149,29 @@ func TestVoiceTurnHonestFailure(t *testing.T) {
 				`{"success": true, "text": "   ", "language": "es", "method": "whisper_api"}`),
 			modelReply: "",
 			wantFinal: []string{
-				"Nota de voz no transcrita",
-				"empty transcript",
+				"No he podido escuchar tu nota de voz",
+				"el audio está vacío o no se puede escuchar",
 			},
-			notWantFinal: []string{"max_tool_iterations", "I've completed processing", voiceMarkerFragment},
-			wantSeen:     []string{"Nota de voz no transcrita", "empty transcript"},
-			notWantSeen:  []string{voiceMarkerFragment},
+			notWantFinal: []string{
+				"max_tool_iterations", "I've completed processing", voiceMarkerFragment,
+				"Respóndele", "El usuario", "pip", "STT_PROVIDER",
+				"empty transcript", "Nota de voz no transcrita",
+			},
+			wantSeen:    []string{"Nota de voz no transcrita", "empty transcript"},
+			notWantSeen: []string{voiceMarkerFragment},
 		},
 		{
-			name:         "no whisper tool registered on this gateway",
-			whisperTool:  nil,
-			modelReply:   "",
-			wantFinal:    []string{"Nota de voz no transcrita", "whisper-stt"},
-			notWantFinal: []string{"max_tool_iterations", "I've completed processing", voiceMarkerFragment},
-			wantSeen:     []string{"Nota de voz no transcrita", "whisper-stt"},
-			notWantSeen:  []string{voiceMarkerFragment},
+			name:        "no whisper tool registered on this gateway",
+			whisperTool: nil,
+			modelReply:  "",
+			wantFinal:   []string{"No he podido escuchar tu nota de voz", "la transcripción no está disponible en este servidor"},
+			notWantFinal: []string{
+				"max_tool_iterations", "I've completed processing", voiceMarkerFragment,
+				"Respóndele", "El usuario", "pip", "STT_PROVIDER",
+				"whisper-stt", "not registered", "Nota de voz no transcrita",
+			},
+			wantSeen:    []string{"Nota de voz no transcrita", "whisper-stt"},
+			notWantSeen: []string{voiceMarkerFragment},
 		},
 		{
 			name: "STT ok — the transcript reaches the model (regression guard)",
@@ -249,5 +271,84 @@ func TestVoiceFailureNoticeIsNotAMarker(t *testing.T) {
 	empty := formatVoiceFailureNotice("   ")
 	if !strings.Contains(empty, "unknown") && !strings.Contains(empty, "desconocido") {
 		t.Errorf("empty reason is not handled:\n%s", empty)
+	}
+}
+
+// TestVoiceUserNoticeIsHuman pins the review-r1 contract for the user-facing
+// fallback: a short second-person Spanish sentence with one category, never
+// the model prompt, never the raw technical dump (NRA-6390/UX blocker).
+func TestVoiceUserNoticeIsHuman(t *testing.T) {
+	cases := []struct {
+		name     string
+		reason   string
+		category string
+	}{
+		{
+			name:     "connectivity failure",
+			reason:   "mcp_whisper-stt_whisper-transcribe failed: Whisper API error: [Errno 111] Connection refused",
+			category: "el servicio de transcripción no responde",
+		},
+		{
+			name:     "backend missing",
+			reason:   `mcp_whisper-stt_whisper-transcribe failed: faster-whisper backend not installed. Install it with: pip install faster-whisper 'av<14'`,
+			category: "la transcripción no está disponible en este servidor",
+		},
+		{
+			name:     "tool not registered",
+			reason:   "the whisper-stt transcription tool is not registered on this gateway",
+			category: "la transcripción no está disponible en este servidor",
+		},
+		{
+			name:     "empty transcript",
+			reason:   "whisper-transcribe returned an empty transcript",
+			category: "el audio está vacío o no se puede escuchar",
+		},
+		{
+			name:     "empty text from the backend",
+			reason:   "faster_whisper_local returned empty text (audio may be silent or corrupted)",
+			category: "el audio está vacío o no se puede escuchar",
+		},
+		{
+			name:     "unclassified reason falls back to a generic category",
+			reason:   "model load failed: out of memory",
+			category: "no se ha podido procesar el audio",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			notice := formatVoiceUserNotice(tc.reason)
+
+			if !strings.Contains(notice, "No he podido escuchar tu nota de voz") {
+				t.Errorf("user notice does not address the person:\n%s", notice)
+			}
+			if !strings.Contains(notice, tc.category) {
+				t.Errorf("user notice missing category %q:\n%s", tc.category, notice)
+			}
+
+			// The reviewer's exact negative list: no instructions to the model,
+			// no install terms, no raw technical dump, no third person.
+			for _, banned := range []string{
+				"Respóndele", "El usuario", "pip", "STT_PROVIDER",
+				"mcp_whisper", "Errno", "connection refused", "backend",
+				"Nota de voz no transcrita",
+			} {
+				if strings.Contains(notice, banned) {
+					t.Errorf("user notice leaks %q:\n%s", banned, notice)
+				}
+			}
+
+			// It must not re-match the voice marker regex either (it is stored
+			// as an assistant message and could be re-processed).
+			if _, ok := findVoiceAttachment(notice); ok {
+				t.Errorf("user notice re-matches the voice marker regex:\n%s", notice)
+			}
+		})
+	}
+
+	// An empty reason still produces a valid human sentence.
+	empty := formatVoiceUserNotice("   ")
+	if !strings.Contains(empty, "No he podido escuchar tu nota de voz") {
+		t.Errorf("empty reason breaks the user notice:\n%s", empty)
 	}
 }

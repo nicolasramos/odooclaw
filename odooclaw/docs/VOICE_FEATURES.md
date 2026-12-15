@@ -310,10 +310,14 @@ The AI agent automatically:
 - Set `STT_OPENAI_MODEL` to the model name required by your provider
 - Check `STT_API_BASE` points to your provider `/v1`
 
-**The chat answers "Nota de voz no transcrita: …"**
+**The chat answers "🎤 No he podido escuchar tu nota de voz (…)"**
 - That notice is the honest failure path (NRA-6364): the STT chain failed and
-  the reason is carried verbatim. Run `whisper-list-methods` to see which
-  backend is active and available.
+  the user gets one short Spanish category ("el servicio de transcripción no
+  responde", "la transcripción no está disponible en este servidor", "el audio
+  está vacío o no se puede escuchar"). The raw technical reason goes to the
+  gateway log (and, when the model answers, it explains the failure in its own
+  words). Run `whisper-list-methods` to see which backend is active and
+  available.
 - Local backend failing: `pip install faster-whisper "av<14"` in the gateway's
   Python environment, or fix the `STT_LOCAL_*` variables (model dir
   writable?).
