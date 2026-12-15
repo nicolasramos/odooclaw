@@ -649,11 +649,19 @@ phase_generate_configs() {
     echo "OPENAI_API_KEY=${CFG_LLM_API_KEY}"
     echo "OPENAI_API_BASE=${CFG_LLM_API_BASE}"
     echo ""
-    echo "# STT (OpenAI-compatible)"
+    echo "# STT (local faster-whisper backend + OpenAI-compatible fallback)"
     echo "STT_PROVIDER=auto"
-    echo "STT_API_BASE=\${OPENAI_API_BASE}"
+    # NRA-6364: env files are passed through VERBATIM — nothing expands
+    # ${OPENAI_API_BASE} here, so a literal "${OPENAI_API_BASE}" would reach
+    # the whisper-stt server as its API base and break every cloud request.
+    # Empty means "inherit OPENAI_API_BASE" (the skill's documented fallback).
+    echo "STT_API_BASE="
     echo "STT_API_KEY="
     echo "STT_OPENAI_MODEL=whisper-1"
+    echo "# Local STT backend knobs (NRA-6364; defaults in docs/VOICE_FEATURES.md)"
+    echo "STT_LOCAL_MODEL=small"
+    echo "STT_LOCAL_CPU_THREADS=4"
+    echo "STT_LOCAL_WARMUP=1"
     echo ""
     echo "# OdooClaw Gateway"
     echo "ODOOCLAW_AGENTS_DEFAULTS_PROVIDER=${CFG_LLM_PROVIDER}"
@@ -727,12 +735,7 @@ phase_generate_configs() {
           "command": "whisper-stt-mcp.py",
           "args": [],
           "env": {
-            "PYTHONUNBUFFERED": "1",
-            "OPENAI_API_KEY": "\${OPENAI_API_KEY}",
-            "STT_PROVIDER": "\${STT_PROVIDER}",
-            "STT_API_BASE": "\${STT_API_BASE}",
-            "STT_API_KEY": "\${STT_API_KEY}",
-            "STT_OPENAI_MODEL": "\${STT_OPENAI_MODEL}"
+            "PYTHONUNBUFFERED": "1"
           }
         },
         "edge-tts": {

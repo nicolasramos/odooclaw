@@ -49,25 +49,58 @@ When a voice message is received, the webhook includes:
 
 Provider selection is controlled with `STT_PROVIDER`:
 
-- `local`: force local Whisper CLI only
+- `local`: force the local backend only — never touches the network
 - `openai`: force API transcription only (OpenAI or OpenAI-compatible)
 - `auto` (default): local first, fallback to API
 
-#### 1. Faster Whisper (Local - PRIORITY)
+**Honest failure (NRA-6364):** a transcription only answers `success: true`
+with non-empty text. Empty or broken audio answers `success: false` with the
+reason, and the gateway replies to the user with an explicit "voice note could
+not be transcribed" notice — never with an unrelated default message.
 
-This is the **recommended** method as it runs locally without API costs.
+#### 1. faster-whisper (Local - PRIORITY)
+
+This is the **recommended** method as it runs locally without API costs. The
+implementation is [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+(CTranslate2) on CPU with `int8` quantization — the method the code actually
+reports is `faster_whisper_local`.
 
 - **No API key required** when local is available
-- Runs locally on CPU
-- Uses "tiny" model by default for speed
+- Runs locally on CPU (no GPU, no torch)
+- Uses the **`small`** model by default (the accuracy/latency trade-off that
+  works for Spanish); `tiny`/`base` are available for weak hosts via
+  `STT_LOCAL_MODEL`
 - Free, unlimited usage
+- The model is loaded **once per process** and cached in
+  `STT_LOCAL_MODEL_DIR` (default `~/.cache/odooclaw/whisper`); ~461 MB
+  download on a cold cache, roughly ~1 GB RAM while transcribing
 
 ```yaml
-# Add to Dockerfile (already included):
-RUN pip install faster-whisper --break-system-packages
-# Or use whisper package:
-RUN pip install whisper --break-system-packages
+# The gateway Docker image installs it (docker/Dockerfile):
+RUN pip install --no-cache-dir faster-whisper "av<14"
 ```
+
+> **Why `av<14`:** faster-whisper declares `av>=11` with no upper bound, but
+> PyAV 14+ removed the `metadata_errors` kwarg that its audio decoder passes to
+> `av.open`. With av 19 installed, every transcription fails at decode time
+> with `open() got an unexpected keyword argument 'metadata_errors'`. Pin
+> `av<14` (verified: av 13.1.0 → real Spanish transcription passes; av 19.1.0
+> → decode error).
+
+Local-backend knobs (all optional, defaults shown):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `STT_LOCAL_BACKEND` | `faster` | `faster` = faster-whisper; `cli` = legacy `whisper` CLI (needs `openai-whisper`/torch + system `ffmpeg`, not the default route) |
+| `STT_LOCAL_MODEL` | `small` | Model name (`tiny`, `base`, `small`, `medium`…) |
+| `STT_LOCAL_COMPUTE_TYPE` | `int8` | CTranslate2 compute type |
+| `STT_LOCAL_CPU_THREADS` | `0` | Thread cap (0 = all cores); set `4` on hosts shared with Odoo/PostgreSQL |
+| `STT_LOCAL_LANGUAGE` | `es` | Language; empty = auto-detect |
+| `STT_LOCAL_MODEL_DIR` | `~/.cache/odooclaw/whisper` | Model cache; pre-copy it for offline hosts |
+| `STT_LOCAL_WARMUP` | unset | `1` = load the model at server start |
+
+`whisper-list-methods` reports the real state of each backend (installed or
+not, active backend, model, cache directory).
 
 #### 2. Whisper API (OpenAI / OpenAI-compatible)
 
@@ -88,6 +121,15 @@ environment:
 ---
 
 ## Sending Voice Responses (TTS)
+
+> **Reality check (NRA-6364):** `edge-tts` is **not** a local TTS engine — it
+> streams Microsoft's online text-to-speech service, so it needs outbound
+> network access and the skill must actually be installed and enabled in the
+> deployment (`"edge-tts": {"enabled": true}` in `config.json`; some client
+> deployments run it disabled). The Docker image installs it; a native/venv
+> installation needs `pip install edge-tts`. A fully local TTS (Piper) is a
+> separate, open decision — verify voice output with a real message on the
+> target deployment before promising it to a client.
 
 ### How It Works
 
@@ -151,15 +193,27 @@ services:
       - ODOOCLAW_AGENTS_DEFAULTS_MODEL=gpt-4o
       - ODOOCLAW_PROVIDERS_OPENAI_API_KEY=${OPENAI_API_KEY}
       
-       # Voice (STT)
-       - STT_PROVIDER=${STT_PROVIDER:-auto}
-       - STT_API_BASE=${STT_API_BASE:-https://api.openai.com/v1}
-       - STT_API_KEY=${STT_API_KEY}
-       - STT_OPENAI_MODEL=${STT_OPENAI_MODEL:-whisper-1}
-      
-      # Voice (TTS - No config needed)
-      # Edge TTS is included by default
+      # Voice (STT)
+      - STT_PROVIDER=${STT_PROVIDER:-auto}
+      - STT_API_BASE=${STT_API_BASE:-}
+      - STT_API_KEY=${STT_API_KEY}
+      - STT_OPENAI_MODEL=${STT_OPENAI_MODEL:-whisper-1}
+      # Local STT backend (faster-whisper) — optional, defaults in the table above
+      - STT_LOCAL_MODEL=${STT_LOCAL_MODEL:-small}
+      - STT_LOCAL_CPU_THREADS=${STT_LOCAL_CPU_THREADS:-4}
+      - STT_LOCAL_WARMUP=${STT_LOCAL_WARMUP:-1}
+
+      # Voice (TTS) — edge-tts is a CLOUD service (Microsoft), not local:
+      # it needs the skill installed in the gateway environment and outbound
+      # network access. Deployments that do not want it set
+      # "edge-tts": {"enabled": false} in config.json.
 ```
+
+> **Note on `STT_API_BASE`:** leave it empty to inherit `OPENAI_API_BASE`
+> (the LLM proxy in use). Writing a literal `${OPENAI_API_BASE}` into an env
+> file does NOT work: env files and `config.json` values are passed through
+> verbatim — nothing expands `${...}` — and the skill would request a URL
+> literally named `${OPENAI_API_BASE}`.
 
 ### MCP Servers
 
@@ -240,8 +294,13 @@ The AI agent automatically:
 ### STT Issues
 
 **"Faster Whisper not available"**
-- Install: `pip install faster-whisper`
+- Install: `pip install faster-whisper "av<14"` (PyAV 14+ breaks audio
+  decoding — see the note above the knobs table)
 - Or set `STT_PROVIDER=openai` with API vars
+
+**"open() got an unexpected keyword argument 'metadata_errors'"**
+- PyAV ≥ 14 is installed; faster-whisper's decoder needs `av<14`.
+  Fix: `pip install "av<14"` in the gateway's Python environment.
 
 **"STT API key not configured"**
 - Set `STT_API_KEY` (or `OPENAI_API_KEY` fallback)
@@ -250,6 +309,22 @@ The AI agent automatically:
 **"Wrong OpenAI-compatible model"**
 - Set `STT_OPENAI_MODEL` to the model name required by your provider
 - Check `STT_API_BASE` points to your provider `/v1`
+
+**The chat answers "🎤 No he podido escuchar tu nota de voz (…)"**
+- That notice is the honest failure path (NRA-6364): the STT chain failed and
+  the user gets one short Spanish category ("el servicio de transcripción no
+  responde", "la transcripción no está disponible en este servidor", "el audio
+  está vacío o no se puede escuchar"). The raw technical reason goes to the
+  gateway log (and, when the model answers, it explains the failure in its own
+  words). Run `whisper-list-methods` to see which backend is active and
+  available.
+- Local backend failing: `pip install faster-whisper "av<14"` in the gateway's
+  Python environment, or fix the `STT_LOCAL_*` variables (model dir
+  writable?).
+- Cloud fallback failing: check `STT_API_KEY` / `STT_API_BASE`. Remember env
+  files and `config.json` are passed through verbatim — a literal
+  `${OPENAI_API_BASE}` value is never expanded, so leave `STT_API_BASE` empty
+  to inherit `OPENAI_API_BASE`.
 
 ### TTS Issues
 

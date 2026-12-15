@@ -39,7 +39,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
-# openai-whisper: local STT (includes CLI and torch)
+# faster-whisper: local STT backend (CTranslate2, CPU int8) used by the
+# whisper-stt skill as its default method; openai-whisper is NOT installed.
+# av<14: faster-whisper declares av>=11 with no upper bound, but PyAV 14+
+# removed the metadata_errors kwarg its audio decoder passes to av.open, so
+# a fresh install with av 19 fails every transcription at decode time.
 # edge-tts: text-to-speech
 # pandas/openpyxl: for excel processing
 RUN pip install --no-cache-dir \
@@ -49,10 +53,8 @@ RUN pip install --no-cache-dir \
     requests \
     edge-tts \
     aiohttp \
-    openai-whisper
-
-# Pre-download whisper model small (so it doesn't download on first use)
-RUN python3 -c "import whisper; whisper.load_model('small')" || echo "Model pre-download skipped"
+    faster-whisper \
+    "av<14"
 
 # Create non-root user and group
 RUN groupadd -r odooclaw && useradd -r -g odooclaw -u 1000 -m odooclaw
@@ -96,6 +98,13 @@ RUN mkdir -p /home/odooclaw/.cache && \
 # Switch to non-root user
 USER odooclaw
 WORKDIR /home/odooclaw
+
+# Pre-download the default faster-whisper model as the odooclaw user into the
+# skill's default model dir (~/.cache/odooclaw/whisper) so the first voice
+# note does not pay the download cost. Non-fatal: offline builds still work,
+# the skill downloads the model on first use.
+RUN python3 -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8', download_root='/home/odooclaw/.cache/odooclaw/whisper')" \
+    || echo "Model pre-download skipped (will download on first use)"
 
 # Run onboard to create initial directories and config
 RUN /usr/local/bin/odooclaw onboard
