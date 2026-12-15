@@ -736,6 +736,81 @@ test_doodba_gateway_bind_and_anthropic() {
 }
 
 # ============================================================================
+# AC8 r6 — the native auto-config must talk to the HOST-side Odoo.
+# ODOO_URL is the container-side address (host.docker.internal...), which
+# does not resolve on a Linux host, so the XML-RPC auto-config always
+# ended in "skipped" (r5 UX blocker, measured live on .21). The installer
+# must derive a host-side URL (127.0.0.1:<port>) for its OWN calls while
+# the gateway keeps the container-side one.
+# ============================================================================
+test_native_post_install_host_url() {
+  local out rc urlfile u1 u2 u3 errs
+  urlfile="$TMP_ROOT/hosturl.txt"
+  out="$( bash -c '
+    set -u
+    URLFILE="$2"
+    source "$1"
+    # Stub the XML-RPC helper: capture the URL it would be called with.
+    set_odoo_reply_token() { printf '%s' "$1" > "$URLFILE"; echo SET_OK; }
+    ODOO_URL="http://host.docker.internal:8069"
+    CFG_ODOO_DB="testdb"
+    CFG_ODOO_USER="admin"
+    CFG_ODOO_PASS="dummy-pass"
+    CFG_REPLY_TOKEN="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    # ENV_FILE/COMPOSE_FILE/MANIFEST_FILE are readonly at the script top
+    # level — do not reassign; the printed names are enough for this test.
+    WEBHOOK_PORT=18790
+    phase_post_install
+  ' _ "$NATIVE_SCRIPT" "$urlfile" 2>&1 )"; rc=$?
+  u1="$( bash -c 'set -u; source "$1"; odoo_host_url "http://host.docker.internal:8069"' _ "$NATIVE_SCRIPT" 2>/dev/null )"
+  u2="$( bash -c 'set -u; source "$1"; odoo_host_url "http://192.168.1.5:8069"' _ "$NATIVE_SCRIPT" 2>/dev/null )"
+  u3="$( bash -c 'set -u; source "$1"; odoo_host_url "https://host.docker.internal:8443"' _ "$NATIVE_SCRIPT" 2>/dev/null )"
+  errs=""
+  [ "$rc" -eq 0 ] || errs="${errs} phase_post_install rc=$rc;"
+  [ "$(cat "$urlfile" 2>/dev/null)" = "http://127.0.0.1:8069" ] \
+    || errs="${errs} auto-config called with '$(cat "$urlfile" 2>/dev/null)' (want http://127.0.0.1:8069);"
+  [ "$u1" = "http://127.0.0.1:8069" ] || errs="${errs} odoo_host_url(container-side)='$u1';"
+  [ "$u2" = "http://192.168.1.5:8069" ] || errs="${errs} odoo_host_url(host-side passthrough)='$u2';"
+  [ "$u3" = "https://127.0.0.1:8443" ] || errs="${errs} odoo_host_url(https container-side)='$u3';"
+  printf '%s' "$out" | grep -q "auto-configured" \
+    || errs="${errs} output lacks the SET_OK auto-config line;"
+  if [ -z "$errs" ]; then
+    pass "native auto-config uses host-side URL derived from ODOO_URL (r6 UX blocker)"
+  else
+    fail "native auto-config uses host-side URL derived from ODOO_URL (r6 UX blocker)" \
+      "$errs out=$(printf '%s' "$out" | tail -c 200)"
+  fi
+}
+
+# ============================================================================
+# AC8 r6 — doodba route: reply token generated + wired to the gateway env +
+# printed Odoo-side step (r5 UX blocker: 0 hits of ODOOCLAW_REPLY_TOKEN, no
+# printed step), and the compose publish restricted to 127.0.0.1 (Seguridad
+# R1: the unrestricted '18790:18790' line was pre-existing but only became
+# live once the D1 bind fix made the container actually listen). Static
+# guards — the doodba path has no cheap functional run.
+# ============================================================================
+test_doodba_token_and_restricted_publish() {
+  local s="$DOODBA_SCRIPT" errs=""
+  grep -q 'openssl rand -hex 32' "$s" \
+    || errs="${errs} no reply-token generation (openssl rand -hex 32);"
+  grep -q 'echo "ODOOCLAW_REPLY_TOKEN=' "$s" \
+    || errs="${errs} env block: no ODOOCLAW_REPLY_TOKEN line;"
+  awk '/^phase_post_install\(\)/,/^}/' "$s" | grep -q 'odooclaw.reply_token' \
+    || errs="${errs} phase_post_install: no printed reply_token step;"
+  grep -qF -- '- "127.0.0.1:18790:18790"' "$s" \
+    || errs="${errs} compose: gateway port not restricted to 127.0.0.1;"
+  if grep -qF -- '- "18790:18790"' "$s"; then
+    errs="${errs} compose: unrestricted publish 18790:18790 still present;"
+  fi
+  if [ -z "$errs" ]; then
+    pass "doodba: reply token generated + wired + printed step, publish restricted to 127.0.0.1 (r6)"
+  else
+    fail "doodba: reply token generated + wired + printed step, publish restricted to 127.0.0.1 (r6)" "$errs"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -786,6 +861,8 @@ test_readme_account_dynamic_rules_20_honest
 test_native_gateway_env_wiring
 test_native_anthropic_provider_wiring
 test_doodba_gateway_bind_and_anthropic
+test_native_post_install_host_url
+test_doodba_token_and_restricted_publish
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 

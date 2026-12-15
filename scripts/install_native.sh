@@ -392,6 +392,10 @@ phase_uninstall() {
 
   rm -f "$MANIFEST_FILE"
   ok "Manifest removed."
+  # NRA-6291 r6 (Seguridad suggestion, non-blocking): the Odoo-side parameter
+  # the installer may have auto-configured stays behind — inert without the
+  # module, but the operator should know it is there.
+  log "Reminder: the Odoo system parameter odooclaw.reply_token (auto-configured at install time) was NOT removed — it is inert without the module; delete it under Settings -> Technical -> Parameters if you want."
   echo ""
   printf '%bUninstall complete.%b Restart your Odoo service for the addons_path change to take effect.\n' "$BOLD" "$RESET"
   [ "$reverted_conf" -eq 1 ] || true
@@ -765,6 +769,29 @@ COMPOSEEOF
   ok "Install manifest written to ${MANIFEST_FILE} (used by --uninstall)"
 }
 
+# NRA-6291 r6 (UX blocker, measured on .21): ODOO_URL is the CONTAINER-side
+# address the gateway uses (default http://host.docker.internal:8069) and
+# host.docker.internal does not resolve on a Linux host — so the installer's
+# own XML-RPC auto-config always ended in "skipped". Derive the host-side
+# URL (http://127.0.0.1:<port>) for the installer's OWN calls; a URL that is
+# already host-side passes through unchanged. The gateway keeps using
+# ODOO_URL (container-side) — the two are deliberately different.
+# ODOO_HOST_URL overrides both (exotic setups where Odoo is not on loopback).
+odoo_host_url() {
+  local url="$1" port
+  case "$url" in
+    *host.docker.internal*)
+      port="$(printf '%s' "$url" | sed -nE 's#^https?://[^:/]+:([0-9]+).*#\1#p')"
+      [ -n "$port" ] || port=8069
+      case "$url" in
+        https://*) printf 'https://127.0.0.1:%s' "$port" ;;
+        *)         printf 'http://127.0.0.1:%s' "$port" ;;
+      esac
+      ;;
+    *) printf '%s' "$url" ;;
+  esac
+}
+
 # Best-effort write of odooclaw.reply_token via XML-RPC so the gateway (which
 # sends X-OdooClaw-Token from ODOOCLAW_REPLY_TOKEN) passes the module's
 # default-deny authorize(). The password and the token travel on stdin, not
@@ -811,20 +838,23 @@ phase_post_install() {
 
   # NRA-6291 verify D5/AC8: try the Odoo side of the token handshake before
   # printing the steps, so step 3 can say whether it is still needed.
-  local tok_status tok_auto
-  tok_status="$(set_odoo_reply_token "$ODOO_URL" "$CFG_ODOO_DB" "$CFG_ODOO_USER" "$CFG_ODOO_PASS" "$CFG_REPLY_TOKEN")"
+  # NRA-6291 r6: the call goes to the HOST-side URL (odoo_host_url) — the
+  # container-side ODOO_URL does not resolve on the host.
+  local tok_status tok_auto host_url
+  host_url="${ODOO_HOST_URL:-$(odoo_host_url "$ODOO_URL")}"
+  tok_status="$(set_odoo_reply_token "$host_url" "$CFG_ODOO_DB" "$CFG_ODOO_USER" "$CFG_ODOO_PASS" "$CFG_REPLY_TOKEN")"
   tok_auto=0
   case "$tok_status" in
     SET_OK)
       tok_auto=1
-      ok "ODOOCLAW_REPLY_TOKEN written to Odoo system parameter odooclaw.reply_token (auto-configured)."
+      ok "ODOOCLAW_REPLY_TOKEN written to Odoo system parameter odooclaw.reply_token at ${host_url} (auto-configured)."
       printf '     The step-1 restart makes running workers pick the new value up.\n\n'
       ;;
     AUTH_FAILED)
-      warn "Could not authenticate to Odoo at ${ODOO_URL} (db=${CFG_ODOO_DB}, user=${CFG_ODOO_USER}) — auto-config skipped."
+      warn "Could not authenticate to Odoo at ${host_url} (db=${CFG_ODOO_DB}, user=${CFG_ODOO_USER}) — auto-config skipped."
       ;;
     *)
-      warn "Odoo not reachable at ${ODOO_URL} from this machine — auto-config skipped."
+      warn "Odoo not reachable at ${host_url} from this machine — auto-config skipped."
       ;;
   esac
 
