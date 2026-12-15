@@ -721,6 +721,12 @@ phase_generate_configs() {
     echo "# End OdooClaw Settings"
   } >> "$env_file"
 
+  # NRA-6291 r8 (BLOQ r7): the file holds secrets (ODOO_PASSWORD,
+  # OPENAI_API_KEY, reply token) and the install guide documents it as
+  # chmod 600 — without this line the umask (022) leaves it 644 (measured).
+  # The native installer does the same on its env file.
+  chmod 600 "$env_file"
+
   ok "Environment written to ${env_file}"
 
   # --- config.json ---

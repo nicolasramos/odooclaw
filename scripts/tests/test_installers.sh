@@ -911,6 +911,76 @@ test_doodba_token_reuse_on_rerun() {
 }
 
 # ============================================================================
+# NRA-6291 r8 BLOQ — the guide documents the route-A .docker/odoo.env as
+# "chmod 600" but install_doodba.sh never touched permissions (measured 644
+# with umask 022). Functional: the generated env file must actually be 600.
+# ============================================================================
+test_doodba_env_file_mode_600() {
+  local scratch errs="" mode
+  scratch="$(mktemp -d)"
+  mkdir -p "$scratch/.docker" "$scratch/odooclaw/config"
+  ( cd "$scratch" && bash -c '
+      source "$1"
+      CFG_ODOO_DB="ddb"
+      CFG_ODOO_USER="admin"
+      CFG_ODOO_PASS="dummy"
+      CFG_LLM_API_KEY="sk-dummy"
+      CFG_LLM_API_BASE="https://api.example.test/v1"
+      CFG_LLM_PROVIDER="openai"
+      CFG_LLM_MODEL="gpt-4o-mini"
+      INSTALL_BROWSER_COPILOT=0
+      phase_generate_configs >/dev/null 2>&1
+    ' _ "$DOODBA_SCRIPT" ) || errs="${errs} phase_generate_configs failed in the sandbox;"
+  # macOS stat -f %Lp, GNU stat -c %a
+  mode="$(stat -f %Lp "$scratch/.docker/odoo.env" 2>/dev/null || stat -c %a "$scratch/.docker/odoo.env" 2>/dev/null)"
+  if [ "$mode" != "600" ]; then
+    errs="${errs} .docker/odoo.env mode is ${mode:-unreadable}, expected 600 (the file holds ODOO_PASSWORD/OPENAI_API_KEY/reply token);"
+  fi
+  rm -rf "$scratch"
+  if [ -z "$errs" ]; then
+    pass "doodba: generated .docker/odoo.env is chmod 600 (r8 BLOQ)"
+  else
+    fail "doodba: generated .docker/odoo.env is chmod 600 (r8 BLOQ)" "$errs"
+  fi
+}
+
+# ============================================================================
+# NRA-6291 r8 BLOQ — the documentation guards pass with a FALSE claim inside
+# (that is how "is `chmod 600`" shipped while the script had no chmod). This
+# guard bites the claim itself: phase_generate_configs must set the mode the
+# guide claims for the env file (and the mode must exist at all).
+# ============================================================================
+test_guide_chmod_claim_matches_script() {
+  local g="$REPO_ROOT/odooclaw/docs/INSTALL_GUIDE.md" errs=""
+  local guide_mode script_modes
+  if [ ! -f "$g" ]; then
+    fail "guide: chmod claim on .docker/odoo.env backed by the script (r8 BLOQ)" "INSTALL_GUIDE.md not found at $g"
+    return
+  fi
+  # Comment lines are excluded on purpose: a "chmod 600" mentioned only in a
+  # comment is exactly the false-claim class this guard exists to catch
+  # (r7 lesson — grep-based doc guards passed with the lie inside).
+  script_modes="$(awk '/^phase_generate_configs\(\)/,/^}/' "$DOODBA_SCRIPT" | grep -vE '^[[:space:]]*#' | grep -oE 'chmod [0-9]{3}' | grep -oE '[0-9]{3}' | sort -u)"
+  if [ -z "$script_modes" ]; then
+    errs="${errs} phase_generate_configs sets no chmod at all — the env file keeps the umask mode (644 with umask 022);"
+  fi
+  # The backticks are literal markdown code-span delimiters in the guide,
+  # not command substitution — SC2016 is a false positive here.
+  # shellcheck disable=SC2016
+  guide_mode="$(grep -oE 'the file is `chmod [0-9]{3}`' "$g" | grep -oE '[0-9]{3}' | head -1)"
+  if [ -n "$guide_mode" ]; then
+    if ! printf '%s\n' "$script_modes" | grep -qx "$guide_mode"; then
+      errs="${errs} guide claims the env file is chmod ${guide_mode} but phase_generate_configs does not set that mode;"
+    fi
+  fi
+  if [ -z "$errs" ]; then
+    pass "guide: chmod claim on .docker/odoo.env backed by the script (r8 BLOQ)"
+  else
+    fail "guide: chmod claim on .docker/odoo.env backed by the script (r8 BLOQ)" "$errs"
+  fi
+}
+
+# ============================================================================
 # AC11 — mutation self-check: the harness must detect a broken script
 # ============================================================================
 test_mutation_self_check() {
@@ -966,6 +1036,8 @@ test_doodba_token_and_restricted_publish
 test_guide_reply_token_r7
 test_native_usage_documents_host_url
 test_doodba_token_reuse_on_rerun
+test_doodba_env_file_mode_600
+test_guide_chmod_claim_matches_script
 test_mutation_self_check "install_doodba" "$DOODBA_SCRIPT"
 test_mutation_self_check "install_native" "$NATIVE_SCRIPT"
 
