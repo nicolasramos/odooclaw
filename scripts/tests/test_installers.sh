@@ -31,7 +31,7 @@ PASS_COUNT=0
 FAIL_COUNT=0
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/odooclaw-installer-tests.XXXXXX")"
-# shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
+# shellcheck disable=SC2317,SC2329  # invoked indirectly via the EXIT trap below (newer shellcheck numbers it SC2317)
 cleanup() { rm -rf "$TMP_ROOT"; }
 trap cleanup EXIT
 
@@ -578,20 +578,31 @@ test_native_gateway_env_wiring() {
   scratch="$TMP_ROOT/native-gateway-env"
   mkdir -p "$scratch/addons/mail_bot_odooclaw" "$scratch/gateway"
   printf 'addons_path = /srv/odoo/addons\n' > "$scratch/odoo.conf"
-  ( cd "$scratch" && set -u
+  # The fake install runs in ONE `bash -c` process: the installer is sourced
+  # first (its top level resets ODOO_CONF/ADDONS_DIR/...), then the test
+  # variables are plain shell assignments — the phases run in the same shell
+  # and see them, no export needed. This also keeps shellcheck's SC2030/SC2031
+  # ("modification is local to subshell") quiet: CI runs shellcheck bare and
+  # the sourced script's top-level assignments otherwise register as an
+  # "outer scope" for the exports.
+  bash -c '
+    set -u
+    cd "$1" || exit 1
     # shellcheck source=/dev/null
-    source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
-    # The exports below MUST stay local to this ( … ) subshell — the isolation
-    # is the point (SC2030/SC2031 are info-level "change is local" notes and
-    # CI runs shellcheck bare, so they are silenced here deliberately).
-    # shellcheck disable=SC2030,SC2031
-    export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
-    export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
-    export ADDONS_DIR_ABS="$scratch/addons" GATEWAY_DIR="$scratch/gateway"
-    export WEBHOOK_PORT=18790 ODOO_URL="http://host.docker.internal:8069"
-    export ODOO_VERSION="18.0" COPIED_PATHS=""
-    phase_configure
-    phase_patch_conf_and_generate ) > "$TMP_ROOT/native-gateway-env.out" 2>&1; rc=$?
+    source "$2"
+    ODOO_PASSWORD="dummy-pass"
+    OPENAI_API_KEY="dummy-key"
+    ODOO_CONF="$1/odoo.conf"
+    ADDONS_DIR="$1/addons"
+    ADDONS_DIR_ABS="$1/addons"
+    GATEWAY_DIR="$1/gateway"
+    WEBHOOK_PORT=18790
+    ODOO_URL="http://host.docker.internal:8069"
+    ODOO_VERSION="18.0"
+    COPIED_PATHS=""
+    phase_configure >/dev/null 2>&1
+    phase_patch_conf_and_generate >/dev/null 2>&1
+  ' _ "$scratch" "$NATIVE_SCRIPT" > "$TMP_ROOT/native-gateway-env.out" 2>&1; rc=$?
   env="$scratch/odooclaw-native.env"
   compose="$scratch/odooclaw-native.yaml"
   published="$(grep -oE '127\.0\.0\.1:[0-9]+:[0-9]+' "$compose" 2>/dev/null | head -1)"
@@ -644,19 +655,27 @@ test_native_anthropic_provider_wiring() {
     grep -q "ModelName: \"${model}\"" "$defaults" 2>/dev/null \
       || errs="${errs} anthropic default model '$model' not in defaults.go ModelList;"
   fi
-  ( cd "$scratch" && set -u
+  # Same one-process `bash -c` pattern as test_native_gateway_env_wiring —
+  # plain assignments, no exports, no SC2030/SC2031 surface.
+  bash -c '
+    set -u
+    cd "$1" || exit 1
     # shellcheck source=/dev/null
-    source "$NATIVE_SCRIPT"   # top level resets ODOO_CONF/ADDONS_DIR/... — export AFTER sourcing
-    # Exports intentionally local to this subshell (see SC2030/SC2031 note above).
-    # shellcheck disable=SC2030,SC2031
-    export ODOO_PASSWORD="dummy-pass" OPENAI_API_KEY="dummy-key"
-    export ODOOCLAW_LLM_PROVIDER="anthropic"
-    export ODOO_CONF="$scratch/odoo.conf" ADDONS_DIR="$scratch/addons"
-    export ADDONS_DIR_ABS="$scratch/addons" GATEWAY_DIR="$scratch/gateway"
-    export WEBHOOK_PORT=18790 ODOO_URL="http://host.docker.internal:8069"
-    export ODOO_VERSION="18.0" COPIED_PATHS=""
-    phase_configure
-    phase_patch_conf_and_generate ) > "$TMP_ROOT/native-anthropic.out" 2>&1; rc=$?
+    source "$2"
+    ODOO_PASSWORD="dummy-pass"
+    OPENAI_API_KEY="dummy-key"
+    ODOOCLAW_LLM_PROVIDER="anthropic"
+    ODOO_CONF="$1/odoo.conf"
+    ADDONS_DIR="$1/addons"
+    ADDONS_DIR_ABS="$1/addons"
+    GATEWAY_DIR="$1/gateway"
+    WEBHOOK_PORT=18790
+    ODOO_URL="http://host.docker.internal:8069"
+    ODOO_VERSION="18.0"
+    COPIED_PATHS=""
+    phase_configure >/dev/null 2>&1
+    phase_patch_conf_and_generate >/dev/null 2>&1
+  ' _ "$scratch" "$NATIVE_SCRIPT" > "$TMP_ROOT/native-anthropic.out" 2>&1; rc=$?
   [ "$rc" -eq 0 ] || errs="${errs} anthropic generation rc=$rc;"
   env="$scratch/odooclaw-native.env"
   # shellcheck disable=SC2016  # the literal ${OPENAI_*} must NOT expand — that is the wiring under test
