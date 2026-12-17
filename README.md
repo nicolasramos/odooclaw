@@ -62,16 +62,16 @@ MLX mirrors for Apple Silicon: [Light](https://huggingface.co/nicolasramos/odooc
 ### 📦 One-shot local install
 
 ```bash
-# Linux (llama.cpp + n-gram speculative decoding, +49% tok/s)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.4/odooclaw/scripts/setup-local.sh | bash
-
-# Apple Silicon (oMLX/MLX, never llama.cpp on Mac)
-curl -sL https://raw.githubusercontent.com/nicolasramos/odooclaw/v1.2.4/odooclaw/scripts/setup-local.sh | bash
+# Linux (llama.cpp) or Apple Silicon (oMLX/MLX, never llama.cpp on Mac):
+# the installer detects the OS and picks the right runtime and model format
+curl -sL https://odooclaw.dev/install.sh | bash
 ```
 
-The installer builds the runtime, downloads the canonical fine-tunes from HuggingFace
-(Light 1.2B + Vision) and writes the gateway config pointing to **your hardware**
-(`127.0.0.1:8082` chat / `:8093` vision).
+On Linux the installer builds llama.cpp and downloads the GGUF fine-tunes; on
+Apple Silicon it downloads the MLX fine-tunes and points the gateway at oMLX
+(install oMLX from https://github.com/jundot/omlx/releases first). It writes
+the gateway config for **your hardware** (`127.0.0.1:8082` chat; `:8093` vision
+on Linux, both models on `:8082` under oMLX).
 Zero API keys. Or deploy the full stack with the [Doodba template v18.0.0](https://github.com/nicolasramos/odooclaw-doodba)
 (local AI runtime option included).
 

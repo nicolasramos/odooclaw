@@ -2,16 +2,22 @@
 #
 # OdooClaw local setup — one-shot installer
 # -----------------------------------------
-# Installs llama.cpp (CPU inference), downloads the OdooClaw models from
+# Linux: builds llama.cpp (CPU inference), downloads the GGUF models from
 # HuggingFace and generates the gateway config with local endpoints.
+# macOS (Apple Silicon): uses MLX through oMLX, downloads the MLX models and
+# generates the same gateway config. Never builds or runs llama.cpp on a Mac.
 #
 # Usage:
-#   ./scripts/setup-local.sh              # install everything
+#   curl -fsSL https://odooclaw.dev/install.sh | bash   # or ./scripts/setup-local.sh
 #   ./scripts/setup-local.sh --force      # re-download models
 #   ./scripts/setup-local.sh --skip-llama # only models + config
 #   ./scripts/setup-local.sh --dry-run    # show what would be done
 #
 set -euo pipefail
+
+log()  { printf '\033[1;32m[odooclaw]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[odooclaw]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[odooclaw]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -19,12 +25,15 @@ set -euo pipefail
 ODOOCLAW_HOME="${ODOOCLAW_HOME:-$HOME/.odooclaw}"
 MODELS_DIR="$ODOOCLAW_HOME/models"
 LLAMA_DIR="$ODOOCLAW_HOME/llama.cpp"
-CONFIG_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/config/config.example.json"
 CONFIG_DST="$ODOOCLAW_HOME/config.json"
 
-# Platform detection: darwin -> MLX (oMLX), linux -> llama.cpp
+# Platform detection: Darwin arm64 -> MLX (oMLX), Linux -> llama.cpp
 OS="$(uname -s)"
+ARCH="$(uname -m)"
 if [ "$OS" = "Darwin" ]; then
+  if [ "$ARCH" != "arm64" ]; then
+    die "OdooClaw on macOS requires Apple Silicon (MLX through oMLX); llama.cpp is not supported on Mac."
+  fi
   PLATFORM="apple"
 else
   PLATFORM="linux"
@@ -57,38 +66,61 @@ for arg in "$@"; do
   esac
 done
 
-log()  { printf '\033[1;32m[odooclaw]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[odooclaw]\033[0m %s\n' "$*"; }
-die()  { printf '\033[1;31m[odooclaw]\033[0m %s\n' "$*" >&2; exit 1; }
+omlx_bin() {
+  if command -v omlx >/dev/null 2>&1; then
+    command -v omlx
+    return 0
+  fi
+  local candidate
+  for candidate in "$HOME/.omlx/bin/omlx" "$HOME/.local/bin/omlx" "/Applications/oMLX.app/Contents/MacOS/omlx-cli"; do
+    if [ -x "$candidate" ]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
 
 if $DRY_RUN; then
-  log "Dry run — would:"
-  $SKIP_LLAMA || echo "  1. Install llama.cpp -> $LLAMA_DIR"
-  echo "  2. Download $LLAMA_MODEL_REPO/$LLAMA_MODEL_FILE -> $MODELS_DIR"
-  echo "  3. Download $VISION_MODEL_REPO/$VISION_MODEL_FILE -> $MODELS_DIR"
-  echo "  4. Download $VISION_MODEL_REPO/$VISION_MMPROJ_FILE -> $MODELS_DIR"
-  echo "  5. Write gateway config -> $CONFIG_DST (ports $LLAMA_PORT / $VISION_PORT)"
+  log "Dry run — platform: $PLATFORM"
+  if [ "$PLATFORM" = "apple" ]; then
+    $SKIP_LLAMA || echo "  1. Check oMLX (MLX runtime, installed separately) -> omlx serve"
+    echo "  2. Download $LLAMA_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-light-1.2b-ft-mlx"
+    echo "  3. Download $VISION_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-vision-mlx"
+    echo "  4. Write gateway config -> $CONFIG_DST (port $LLAMA_PORT)"
+  else
+    $SKIP_LLAMA || echo "  1. Build llama.cpp -> $LLAMA_DIR"
+    echo "  2. Download $LLAMA_MODEL_REPO/$LLAMA_MODEL_FILE -> $MODELS_DIR"
+    echo "  3. Download $VISION_MODEL_REPO/$VISION_MODEL_FILE -> $MODELS_DIR"
+    echo "  4. Download $VISION_MODEL_REPO/$VISION_MMPROJ_FILE -> $MODELS_DIR"
+    echo "  5. Write gateway config -> $CONFIG_DST (ports $LLAMA_PORT / $VISION_PORT)"
+  fi
   exit 0
 fi
 
 command -v curl >/dev/null || die "curl is required (brew install curl / apt install curl)"
-command -v cmake >/dev/null || die "cmake is required (brew install cmake / apt install cmake)"
+if [ "$PLATFORM" = "linux" ] && ! $SKIP_LLAMA && [ ! -x "$LLAMA_DIR/build/bin/llama-server" ]; then
+  command -v cmake >/dev/null || die "cmake is required (brew install cmake / apt install cmake)"
+  command -v git >/dev/null || die "git is required to clone llama.cpp"
+fi
 
 mkdir -p "$MODELS_DIR" "$ODOOCLAW_HOME"
 
 # ---------------------------------------------------------------------------
 # 1. Runtime: llama.cpp (Linux) or oMLX (Apple Silicon)
 # ---------------------------------------------------------------------------
+OMLX_BIN=""
 if $SKIP_LLAMA; then
   log "Skipping runtime install (--skip-llama)"
 elif [ "$PLATFORM" = "apple" ]; then
-  if command -v omlx >/dev/null 2>&1; then
-    log "oMLX already installed — skipping"
+  if OMLX_BIN="$(omlx_bin)"; then
+    log "oMLX found ($OMLX_BIN) — skipping install"
   else
-    log "Apple platform detected — installing oMLX (MLX runtime for Apple Silicon)..."
-    log "Install oMLX manually: https://github.com/nicolasramos/omlx (brew install omlx) — then re-run this script"
-    warn "oMLX not found. Install it with: brew install omlx (or see docs), then re-run."
-    warn "Continuing with model download + config anyway..."
+    OMLX_BIN=""
+    warn "oMLX not found. On Apple Silicon OdooClaw uses MLX through oMLX, never llama.cpp."
+    warn "Install oMLX from https://github.com/jundot/omlx/releases (DMG) or with Homebrew:"
+    warn "  brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx"
+    warn "Continuing with the MLX model download and gateway config; install oMLX before starting the servers."
   fi
 elif [ -x "$LLAMA_DIR/build/bin/llama-server" ]; then
   log "llama.cpp already installed ($LLAMA_DIR) — skipping"
@@ -162,6 +194,16 @@ fi
 # ---------------------------------------------------------------------------
 # 3. Gateway config (local endpoints, OpenAI-compatible)
 # ---------------------------------------------------------------------------
+if [ "$PLATFORM" = "apple" ]; then
+  # One oMLX server serves both MLX models from the models directory.
+  MODEL_ID="odooclaw-light-1.2b-ft-mlx"
+  VISION_ID="odooclaw-vision-mlx"
+  VISION_BASE="http://127.0.0.1:$LLAMA_PORT/v1"
+else
+  MODEL_ID="local/odooclaw-light-1.2b"
+  VISION_ID="odooclaw-vision"
+  VISION_BASE="http://127.0.0.1:$VISION_PORT/v1"
+fi
 log "Writing gateway config -> $CONFIG_DST"
 cat > "$CONFIG_DST" <<EOF
 {
@@ -180,14 +222,14 @@ cat > "$CONFIG_DST" <<EOF
   "model_list": [
     {
       "model_name": "odooclaw-local",
-      "model": "local/odooclaw-light-1.2b",
+      "model": "$MODEL_ID",
       "api_key": "local",
       "api_base": "http://127.0.0.1:$LLAMA_PORT/v1"
     }
   ],
   "ocr": {
-    "vision_base_url": "http://127.0.0.1:$VISION_PORT/v1",
-    "vision_model": "odooclaw-vision",
+    "vision_base_url": "$VISION_BASE",
+    "vision_model": "$VISION_ID",
     "vision_api_key": "local"
   },
   "engram": { "enabled": false, "mcp_server": "engram" }
@@ -197,28 +239,34 @@ EOF
 # ---------------------------------------------------------------------------
 # 4. Run instructions
 # ---------------------------------------------------------------------------
-cat <<EOF
+if [ "$PLATFORM" = "apple" ]; then
+  OMLX_CMD="${OMLX_BIN:-omlx}"
+  cat <<EOF
 
-✅ OdooClaw local setup complete.
+✅ OdooClaw local setup complete (Apple Silicon, MLX).
 
 Models:
-  $(if [ "$PLATFORM" = "apple" ]; then
-    echo "$MODELS_DIR/odooclaw-light-1.2b-ft-mlx (MLX)"
-    if [ -d "$MODELS_DIR/odooclaw-vision-mlx" ]; then
-      echo "$MODELS_DIR/odooclaw-vision-mlx (MLX)"
-    else
-      echo "$MODELS_DIR/$VISION_MODEL_FILE (GGUF fallback)"
-      echo "$MODELS_DIR/$VISION_MMPROJ_FILE"
-    fi
-  else
-    echo "$MODELS_DIR/$LLAMA_MODEL_FILE"
-    echo "$MODELS_DIR/$VISION_MODEL_FILE"
-    echo "$MODELS_DIR/$VISION_MMPROJ_FILE"
-  fi)
+  $MODELS_DIR/odooclaw-light-1.2b-ft-mlx (MLX)
+  $MODELS_DIR/odooclaw-vision-mlx (MLX)
+
+Start the servers with oMLX (both models, one OpenAI-compatible port):
+
+  $OMLX_CMD serve --model-dir "$MODELS_DIR" --port $LLAMA_PORT
+
+Gateway config: $CONFIG_DST
+EOF
+else
+  cat <<EOF
+
+✅ OdooClaw local setup complete (Linux, llama.cpp).
+
+Models:
+  $MODELS_DIR/$LLAMA_MODEL_FILE
+  $MODELS_DIR/$VISION_MODEL_FILE
+  $MODELS_DIR/$VISION_MMPROJ_FILE
 
 Start the servers:
 
-  # Linux (llama.cpp)
   # Chat + tool calling (port $LLAMA_PORT) — ngram-mod n=16 benchmarked +49% (NRA-541)
   $LLAMA_DIR/build/bin/llama-server -m $MODELS_DIR/$LLAMA_MODEL_FILE \\
     --host 127.0.0.1 --port $LLAMA_PORT --ctx-size 4096 \\
@@ -229,9 +277,6 @@ Start the servers:
     --mmproj $MODELS_DIR/$VISION_MMPROJ_FILE \\
     --host 127.0.0.1 --port $VISION_PORT
 
-  # Apple Silicon (oMLX) — same OpenAI-compatible endpoints
-  # omlx serve --model $MODELS_DIR/odooclaw-light-1.2b-ft-mlx --port $LLAMA_PORT
-  # omlx serve --model $MODELS_DIR/odooclaw-vision-mlx   --port $VISION_PORT
-
 Gateway config: $CONFIG_DST
 EOF
+fi
