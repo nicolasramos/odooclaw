@@ -20,6 +20,13 @@ type ArtifactCreateTool struct {
 	baseURL string
 	token   string
 	client  *http.Client
+
+	// Turn context, injected by the registry before Execute. The session
+	// identity is read from here and never from the model's arguments: a model
+	// that invents a session id would file the artifact under a session that
+	// does not exist.
+	turnSessionID string
+	turnDocument  string
 }
 
 func NewArtifactCreateTool(baseURL, token string) *ArtifactCreateTool {
@@ -28,6 +35,18 @@ func NewArtifactCreateTool(baseURL, token string) *ArtifactCreateTool {
 		token:   token,
 		client:  &http.Client{Timeout: 15 * time.Second},
 	}
+}
+
+// SetMessageContext implements MessageContextualTool. The metadata carries the
+// session id and the document of the turn being processed (NRA-6014 wiring in
+// the agent loop); both may be empty, and an artifact without a session is
+// still worth saving.
+func (t *ArtifactCreateTool) SetMessageContext(channel, chatID, senderID string, metadata map[string]string) {
+	if metadata == nil {
+		return
+	}
+	t.turnSessionID = strings.TrimSpace(metadata["session_id"])
+	t.turnDocument = strings.TrimSpace(metadata["document"])
 }
 
 func (t *ArtifactCreateTool) Name() string { return "artifact_create" }
@@ -64,6 +83,22 @@ func (t *ArtifactCreateTool) Parameters() map[string]any {
 				"type":        "integer",
 				"description": "Odoo user id who asked for it, when known",
 			},
+			"artifact_role": map[string]any{
+				"type":        "string",
+				"enum":        []string{"document", "change", "check", "proof"},
+				"description": "What it means in the flow: a document, a change " +
+					"still to be approved, a check that ran, or the proof of what " +
+					"was applied. Independent of artifact_type. Default document.",
+			},
+			"change_reference": map[string]any{
+				"type":        "string",
+				"description": "Ledger change reference when this artifact came " +
+					"from a change. Required for role=proof.",
+			},
+			"proof": map[string]any{
+				"type":        "string",
+				"description": "JSON evidence of what was applied, when role=proof",
+			},
 		},
 		"required": []string{"name", "content"},
 	}
@@ -95,20 +130,47 @@ func (t *ArtifactCreateTool) Execute(ctx context.Context, args map[string]any) *
 			payload["user_id"] = n
 		}
 	}
+	for _, key := range []string{"artifact_role", "change_reference", "proof"} {
+		if value, _ := args[key].(string); strings.TrimSpace(value) != "" {
+			payload[key] = strings.TrimSpace(value)
+		}
+	}
+	// The turn's identity wins over anything the model passes: these come from
+	// the session registry, and a session the model invented is a session that
+	// does not exist.
+	if t.turnSessionID != "" {
+		payload["session_id"] = t.turnSessionID
+	}
+	if t.turnDocument != "" {
+		payload["document"] = t.turnDocument
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
-	url := t.baseURL + "/odooclaw/artifact"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	return postArtifact(ctx, t.baseURL, t.token, t.client, body)
+}
+
+// postArtifact sends the payload to the Odoo artifact endpoint. Shared with
+// the apply path, which records the proof of what it applied as an artifact.
+func postArtifact(
+	ctx context.Context,
+	baseURL, token string,
+	client *http.Client,
+	body []byte,
+) *ToolResult {
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/odooclaw/artifact",
+		bytes.NewReader(body),
+	)
 	if err != nil {
 		return ErrorResult(err.Error())
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if t.token != "" {
-		req.Header.Set("X-OdooClaw-Token", t.token)
+	if token != "" {
+		req.Header.Set("X-OdooClaw-Token", token)
 	}
-	resp, err := t.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("could not reach Odoo to save the artifact: %v", err))
 	}
@@ -124,5 +186,5 @@ func (t *ArtifactCreateTool) Execute(ctx context.Context, args map[string]any) *
 	if out.ID == 0 {
 		return NewToolResult("Artifact saved.")
 	}
-	return NewToolResult(fmt.Sprintf("Artifact '%s' saved with id %d.", name, out.ID))
+	return NewToolResult(fmt.Sprintf("Artifact saved with id %d.", out.ID))
 }
