@@ -260,6 +260,10 @@ type OdooConfig struct {
 	AllowGroupMentions bool                `json:"allow_group_mentions" env:"ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS"`
 	WebhookToken       string              `json:"webhook_token"        env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN"`
 	ReasoningChannelID string              `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
+	// MaxJobsPerUser caps how many cron jobs one Odoo user can own through the
+	// /odooclaw/cron/jobs API (NRA-6603 §3.2). Zero or negative falls back to
+	// cron.DefaultMaxJobsPerUser (50).
+	MaxJobsPerUser int `json:"max_jobs_per_user" env:"ODOOCLAW_CHANNELS_ODOO_MAX_JOBS_PER_USER"`
 	// Proactive configures the assistance engine that answers Odoo's "the user
 	// opened this screen; would you say something?". Off by default: an
 	// assistant that starts talking before anyone asked for it should be an
