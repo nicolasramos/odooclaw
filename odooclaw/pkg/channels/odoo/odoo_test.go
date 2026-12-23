@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -389,8 +390,10 @@ func TestSystemWebhook_NoReplyTokenRequired(t *testing.T) {
 func TestWebhookExtraPaths_IncludesSystemPath(t *testing.T) {
 	channel, _, _ := newSystemTestChannel(t, config.OdooConfig{}, t.TempDir())
 	paths := channel.WebhookExtraPaths()
-	if len(paths) != 1 || paths[0] != "/webhook/odoo/system" {
-		t.Fatalf("WebhookExtraPaths() = %v, want [/webhook/odoo/system]", paths)
+	// NRA-6602 extended the extra paths with the read-only sessions API;
+	// the system path must still be there.
+	if !slices.Contains(paths, "/webhook/odoo/system") {
+		t.Fatalf("WebhookExtraPaths() = %v, missing /webhook/odoo/system", paths)
 	}
 }
 

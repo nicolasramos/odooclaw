@@ -30,6 +30,10 @@ type OdooChannel struct {
 	pendingTokens     sync.Map // replyChatID -> replyToken (string), single-use
 	workspace         string   // agent workspace for MODULES.md (system webhook)
 	allowlistResetter func(ctx context.Context) error
+	// sessionSource carries the agent's read-only session handles for the
+	// sessions API (NRA-6602). Zero value = not wired: the routes answer
+	// 503 registry_unavailable. Injected by the agent loop after startup.
+	sessionSource channels.OdooSessionSource
 }
 
 // SetAllowlistCacheResetter wires a callback that invalidates the MCP
@@ -47,9 +51,16 @@ func (c *OdooChannel) systemWebhookPath() string {
 }
 
 // WebhookExtraPaths implements channels.WebhookExtraPaths so the shared HTTP
-// server also mounts the system-events endpoint on the same handler.
+// server also mounts the system-events endpoint and the read-only sessions
+// API (NRA-6602) on the same handler. The detail route rides the subtree
+// pattern (trailing slash) so the mux reaches /sessions/<id>; both are
+// mounted on every gateway, with or without proactive/pipeline (D8).
 func (c *OdooChannel) WebhookExtraPaths() []string {
-	return []string{c.systemWebhookPath()}
+	return []string{
+		c.systemWebhookPath(),
+		c.sessionsWebhookPath(),
+		c.sessionsWebhookPath() + "/",
+	}
 }
 
 // ChatterMessage represents a single message from the Odoo record chatter,
@@ -317,6 +328,14 @@ func (c *OdooChannel) WebhookPath() string {
 func (c *OdooChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == c.systemWebhookPath() {
 		c.serveSystemWebhook(w, r)
+		return
+	}
+
+	// Read-only sessions API (NRA-6602): the list path and the detail
+	// subtree, authenticated with the module token (default-deny on empty).
+	sessionsBase := c.sessionsWebhookPath()
+	if r.URL.Path == sessionsBase || strings.HasPrefix(r.URL.Path, sessionsBase+"/") {
+		c.serveSessionsAPI(w, r)
 		return
 	}
 
