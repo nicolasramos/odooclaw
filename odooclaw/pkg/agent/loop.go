@@ -378,6 +378,13 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 		al.wireOdooAllowlistCacheResetter(mcpManager)
 	}
 
+	// NRA-6602: wire the Odoo channel's read-only sessions API to the
+	// default agent's existing registry/history handles. Unconditional: the
+	// routes are mounted on every gateway (D8), and when no agent is wired
+	// they answer 503 registry_unavailable instead of pretending there are
+	// no sessions.
+	al.wireOdooSessionSource()
+
 	for al.running.Load() {
 		select {
 		case <-ctx.Done():
@@ -505,6 +512,40 @@ func (al *AgentLoop) wireOdooAllowlistCacheResetter(mcpManager *mcp.Manager) {
 	})
 	logger.InfoCF("agent", "Wired Odoo allowlist cache resetter", map[string]any{
 		"mcp_server": serverName,
+	})
+}
+
+// wireOdooSessionSource connects the Odoo channel's read-only sessions API
+// (NRA-6602, GET <webhook>/sessions[/id]) to the default agent's registry and
+// history handles. The channel reads through the injected handles: the SQLite
+// registry is never opened a second time (SQLITE_BUSY, D7 of the spec). No-op
+// when the odoo channel is absent or no default agent exists; the routes then
+// answer 503 registry_unavailable.
+func (al *AgentLoop) wireOdooSessionSource() {
+	if al.channelManager == nil || al.registry == nil {
+		return
+	}
+	ch, ok := al.channelManager.GetChannel("odoo")
+	if !ok {
+		return
+	}
+	setter, ok := ch.(channels.SessionSourceSetter)
+	if !ok {
+		return
+	}
+	agent := al.registry.GetDefaultAgent()
+	if agent == nil {
+		return
+	}
+	setter.SetSessionSource(channels.OdooSessionSource{
+		Registry:  agent.Registry,
+		History:   agent.Sessions,
+		Workspace: agent.Workspace,
+	})
+	logger.InfoCF("agent", "Wired Odoo sessions API source", map[string]any{
+		"agent":     agent.ID,
+		"registry":  agent.Registry != nil,
+		"workspace": agent.Workspace,
 	})
 }
 
