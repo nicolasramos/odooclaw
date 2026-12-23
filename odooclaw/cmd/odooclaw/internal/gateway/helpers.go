@@ -206,6 +206,12 @@ func gatewayCmd(debug bool) error {
 		}
 	}
 
+	// The /odooclaw/ subtree on the shared HTTP server may hold three things:
+	// the proactive signal endpoint, the pipeline job queue and the cron-jobs
+	// management API (NRA-6603). odooclawRoot accumulates whichever are
+	// enabled; the mount happens once, below.
+	var odooclawRoot http.Handler
+
 	// Wire the operational pipeline: a customer comment becomes a job. The
 	// queue runs one job at a time, highest priority first, and its handler is
 	// mounted under the same /odooclaw/ subtree as the proactive routes.
@@ -243,14 +249,44 @@ func gatewayCmd(debug bool) error {
 		if proactiveHandler != nil {
 			mounted = pipeline.Router(proactiveHandler, jobHandler)
 		}
-		channelManager.SetProactiveHandler("/odooclaw/", mounted)
+		odooclawRoot = mounted
 		logger.InfoCF("pipeline", "Pipeline queue enabled", map[string]any{
 			"path":    "/odooclaw/job",
 			"timeout": timeout.String(),
 		})
 	} else if proactiveHandler != nil {
 		// Proactive only: the whole subtree is the proactive handler.
-		channelManager.SetProactiveHandler("/odooclaw/", proactiveHandler)
+		odooclawRoot = proactiveHandler
+	}
+
+	// The cron-jobs management API (NRA-6603 §3): mounted whenever the Odoo
+	// channel is enabled, independently of proactive.enabled and
+	// pipeline.enabled. It authenticates with the channel's webhook token.
+	if cfg.Channels.Odoo.Enabled {
+		jobsAPI := cron.NewJobsAPI(
+			cronService,
+			cfg.Channels.Odoo.WebhookToken,
+			cfg.Channels.Odoo.MaxJobsPerUser,
+		)
+		root := odooclawRoot
+		odooclawRoot = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/odooclaw/cron/") {
+				jobsAPI.ServeHTTP(w, r)
+				return
+			}
+			if root != nil {
+				root.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		})
+		logger.InfoCF("cron", "Cron jobs API enabled", map[string]any{
+			"path": cron.JobsAPIPathPrefix,
+		})
+	}
+
+	if odooclawRoot != nil {
+		channelManager.SetProactiveHandler("/odooclaw/", odooclawRoot)
 	}
 
 	// Inject channel manager and media store into agent loop
@@ -369,6 +405,11 @@ func setupCronTool(
 
 	agentLoop.RegisterTool(cronTool)
 
+	// Owned delivered jobs go to the bot's private chat through Odoo's
+	// /odooclaw/notify (NRA-6603 §3.6), with the credential Odoo already
+	// accepts from this gateway.
+	cronTool.SetOdooNotifier(os.Getenv("ODOO_URL"), cfg.Channels.Odoo.WebhookToken)
+
 	// Artifacts: the assistant can keep what it made. The endpoint lives in
 	// Odoo; with no ODOO_URL the tool answers with a clear error instead of
 	// pretending it saved anything.
@@ -376,10 +417,10 @@ func setupCronTool(
 	// Knowledge: answer from the OCA document pages and cite them.
 	agentLoop.RegisterTool(tools.NewKnowledgeSearchTool(os.Getenv("ODOO_URL"), cfg.Channels.Odoo.WebhookToken))
 
-	// Set the onJob handler
+	// Set the onJob handler. The error propagates into the job's last_status:
+	// a failed delivery must not be recorded as ok.
 	cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
-		result := cronTool.ExecuteJob(context.Background(), job)
-		return result, nil
+		return cronTool.ExecuteJob(context.Background(), job)
 	})
 
 	return cronService

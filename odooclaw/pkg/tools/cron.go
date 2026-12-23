@@ -1,8 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +32,14 @@ type CronTool struct {
 	execTool    *ExecTool
 	channel     string
 	chatID      string
-	mu          sync.RWMutex
+	// senderID is the inbound sender of the conversation (NRA-6603 §3.5): on
+	// the odoo and app channels it is the owner stamped on jobs born there.
+	senderID string
+	// odooURL/odooToken point at the Odoo instance for delivering owned jobs
+	// to the bot's private chat (§3.6). Empty URL means delivery fails loudly.
+	odooURL   string
+	odooToken string
+	mu        sync.RWMutex
 }
 
 // NewCronTool creates a new CronTool
@@ -110,6 +123,27 @@ func (t *CronTool) SetContext(channel, chatID string) {
 	t.chatID = chatID
 }
 
+// SetMessageContext implements tools.MessageContextualTool. The cron tool
+// needs the sender, not just the conversation: jobs born in an odoo or app
+// conversation carry the sender as their Odoo owner (NRA-6603 §3.5).
+func (t *CronTool) SetMessageContext(channel, chatID, senderID string, metadata map[string]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.channel = channel
+	t.chatID = chatID
+	t.senderID = senderID
+}
+
+// SetOdooNotifier points owned delivered jobs at the Odoo instance: they are
+// posted to {baseURL}/odooclaw/notify with the X-OdooClaw-Token secret (NRA-6603
+// §3.6). An empty baseURL makes that delivery fail loudly instead of silently.
+func (t *CronTool) SetOdooNotifier(baseURL, token string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.odooURL = strings.TrimRight(baseURL, "/")
+	t.odooToken = token
+}
+
 // Execute runs the tool with the given arguments
 func (t *CronTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
 	action, ok := args["action"].(string)
@@ -137,6 +171,7 @@ func (t *CronTool) addJob(args map[string]any) *ToolResult {
 	t.mu.RLock()
 	channel := t.channel
 	chatID := t.chatID
+	senderID := t.senderID
 	t.mu.RUnlock()
 
 	if channel == "" || chatID == "" {
@@ -207,10 +242,22 @@ func (t *CronTool) addJob(args map[string]any) *ToolResult {
 		return ErrorResult(fmt.Sprintf("Error adding job: %v", err))
 	}
 
+	// Stamp the Odoo owner when the conversation comes from a channel whose
+	// sender is an Odoo user (NRA-6603 §3.5). On cli/telegram/discord the
+	// sender is not a res.users.id: stamping it would invent owners.
+	payloadChanged := false
 	if command != "" {
 		job.Payload.Command = command
-		// Need to save the updated payload
-		t.cronService.UpdateJob(job)
+		payloadChanged = true
+	}
+	if (channel == "odoo" || channel == "app") && senderID != "" {
+		job.Payload.SessionUser = senderID
+		payloadChanged = true
+	}
+	if payloadChanged {
+		if err := t.cronService.UpdateJob(job); err != nil {
+			return ErrorResult(fmt.Sprintf("Error updating job: %v", err))
+		}
 	}
 
 	return SilentResult(fmt.Sprintf("Cron job added: %s (id: %s)", job.Name, job.ID))
@@ -272,8 +319,9 @@ func (t *CronTool) enableJob(args map[string]any, enable bool) *ToolResult {
 	return SilentResult(fmt.Sprintf("Cron job '%s' %s", job.Name, status))
 }
 
-// ExecuteJob executes a cron job through the agent
-func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
+// ExecuteJob executes a cron job through the agent. The error return feeds
+// the job's last_status: a delivery that failed must not be recorded as ok.
+func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, error) {
 	// Get channel/chatID from job payload
 	channel := job.Payload.Channel
 	chatID := job.Payload.To
@@ -307,7 +355,19 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
 			ChatID:  chatID,
 			Content: output,
 		})
-		return "ok"
+		return "ok", nil
+	}
+
+	// Delivered jobs owned by an Odoo user go to the bot's private chat with
+	// that person (NRA-6603 §3.6). The reply-token path they used to take
+	// expires in minutes and fails for anything scheduled later. No retry: a
+	// failed delivery leaves last_status=error and the reason in the log.
+	if job.Payload.Deliver && job.Payload.SessionUser != "" {
+		if err := t.notifyOdooPrivateChat(ctx, job); err != nil {
+			log.Printf("[cron] job %s: odoo notify failed: %v", job.ID, err)
+			return "", fmt.Errorf("odoo notify failed: %w", err)
+		}
+		return "ok", nil
 	}
 
 	// If deliver=true, send message directly without agent processing
@@ -319,7 +379,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
 			ChatID:  chatID,
 			Content: job.Payload.Message,
 		})
-		return "ok"
+		return "ok", nil
 	}
 
 	// For deliver=false, process through agent (for complex tasks)
@@ -334,10 +394,58 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) string {
 		chatID,
 	)
 	if err != nil {
-		return fmt.Sprintf("Error: %v", err)
+		return fmt.Sprintf("Error: %v", err), nil
 	}
 
 	// Response is automatically sent via MessageBus by AgentLoop
 	_ = response // Will be sent by AgentLoop
-	return "ok"
+	return "ok", nil
+}
+
+// notifyOdooPrivateChat posts the job's message to the user's private bot chat
+// through Odoo's /odooclaw/notify endpoint, with the credential the gateway
+// already uses toward Odoo (§3.6). It never calls /odooclaw/reply.
+func (t *CronTool) notifyOdooPrivateChat(ctx context.Context, job *cron.CronJob) error {
+	t.mu.RLock()
+	baseURL, token := t.odooURL, t.odooToken
+	t.mu.RUnlock()
+
+	if baseURL == "" {
+		return fmt.Errorf("odoo notify endpoint not configured (set ODOO_URL)")
+	}
+	userID, err := strconv.Atoi(job.Payload.SessionUser)
+	if err != nil {
+		return fmt.Errorf("invalid session user %q: %w", job.Payload.SessionUser, err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"user_id": userID,
+		"message": job.Payload.Message,
+	})
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, baseURL+"/odooclaw/notify", bytes.NewReader(payload),
+	)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("X-OdooClaw-Token", token)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("odoo returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
 }

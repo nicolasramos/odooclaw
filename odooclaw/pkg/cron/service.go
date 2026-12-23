@@ -30,6 +30,14 @@ type CronPayload struct {
 	Deliver bool   `json:"deliver"`
 	Channel string `json:"channel,omitempty"`
 	To      string `json:"to,omitempty"`
+	// Session binding (NRA-6107): a job created from the app carries the
+	// session it belongs to, so its turn runs under the owner's identity and
+	// lands in that session's transcription instead of a "cron" ghost
+	// session. omitempty keeps old jobs.json files loadable.
+	SessionID   string `json:"sessionId,omitempty"`
+	SessionUser string `json:"sessionUser,omitempty"`
+	SessionKey  string `json:"sessionKey,omitempty"`
+	Document    string `json:"document,omitempty"`
 }
 
 type CronJobState struct {
@@ -243,6 +251,13 @@ func (cs *CronService) executeJobByID(jobID string) {
 	}
 }
 
+// ComputeNextRun returns the next run time for a schedule, or nil when the
+// schedule is invalid (e.g. an unparseable cron expression). Exported so the
+// app channel can validate a user-supplied expr before creating a job (§5.8).
+func (cs *CronService) ComputeNextRun(schedule *CronSchedule, nowMS int64) *int64 {
+	return cs.computeNextRun(schedule, nowMS)
+}
+
 func (cs *CronService) computeNextRun(schedule *CronSchedule, nowMS int64) *int64 {
 	if schedule.Kind == "at" {
 		if schedule.AtMS != nil && *schedule.AtMS > nowMS {
@@ -264,8 +279,19 @@ func (cs *CronService) computeNextRun(schedule *CronSchedule, nowMS int64) *int6
 			return nil
 		}
 
+		// Evaluate the expression in the job's own timezone when it names one:
+		// "0 9 * * *" with tz Europe/Madrid fires at 09:00 local, not 09:00 UTC.
+		// An unknown zone falls back to UTC instead of rejecting the schedule:
+		// the API already validates tz on create and update.
+		loc := time.UTC
+		if schedule.TZ != "" {
+			if l, err := time.LoadLocation(schedule.TZ); err == nil {
+				loc = l
+			}
+		}
+
 		// Use gronx to calculate next run time
-		now := time.UnixMilli(nowMS)
+		now := time.UnixMilli(nowMS).In(loc)
 		nextTime, err := gronx.NextTickAfter(schedule.Expr, now, false)
 		if err != nil {
 			log.Printf("[cron] failed to compute next run for expr '%s': %v", schedule.Expr, err)
