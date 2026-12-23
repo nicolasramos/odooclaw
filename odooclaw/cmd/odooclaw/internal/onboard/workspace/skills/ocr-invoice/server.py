@@ -247,23 +247,53 @@ class OdooOCRSkill:
             }
 
     def _download_attachment(self, attachment_id: int):
-        # IMPORTANTE: la lectura del attachment debe hacerse como ADMIN, no como
-        # el sender del mensaje. Con sender_id el MCP usa /odooclaw/call_kw_as_user
-        # (user_id=sender) y los attachments sueltos (res_model=False, creados por
-        # message_post) NO son visibles para el usuario del chat → "Attachment N
-        # not found" aunque exista. El download es infraestructura, no una accion
-        # del usuario: preservamos sender solo si ya estaba seteado.
-        saved_sender = self.runtime_sender_id
-        self.runtime_sender_id = None
-        try:
-            res = self._odoo_call(
-                "ir.attachment",
-                "read",
-                [[attachment_id]],
-                {"fields": ["id", "name", "mimetype", "datas"]},
-            )
-        finally:
-            self.runtime_sender_id = saved_sender
+        fields = ["id", "name", "mimetype", "datas"]
+        res = self._odoo_call(
+            "ir.attachment",
+            "read",
+            [[attachment_id]],
+            {"fields": fields},
+        )
+        # Read as the message sender first so Odoo ACLs and record rules apply.
+        # Loose attachments created by message_post (res_model=False) are not
+        # visible through the delegated endpoint, so the service session may
+        # read them back only when this sender owns them.
+        if self.runtime_sender_id is not None and (
+            res.get("isError") or not res.get("result")
+        ):
+            saved_sender = self.runtime_sender_id
+            self.runtime_sender_id = None
+            try:
+                meta_res = self._odoo_call(
+                    "ir.attachment",
+                    "read",
+                    [[attachment_id]],
+                    {"fields": ["id", "res_model", "create_uid"]},
+                )
+                meta_rows = (
+                    [] if meta_res.get("isError") else (meta_res.get("result") or [])
+                )
+                if not meta_rows:
+                    return {
+                        "isError": True,
+                        "content": f"Attachment {attachment_id} not found",
+                    }
+                meta = meta_rows[0]
+                cuid = meta.get("create_uid")
+                owner = cuid[0] if isinstance(cuid, (list, tuple)) and cuid else cuid
+                if meta.get("res_model") or self._to_int(owner) != saved_sender:
+                    return {
+                        "isError": True,
+                        "content": f"Attachment {attachment_id} not found",
+                    }
+                res = self._odoo_call(
+                    "ir.attachment",
+                    "read",
+                    [[attachment_id]],
+                    {"fields": fields},
+                )
+            finally:
+                self.runtime_sender_id = saved_sender
         if res.get("isError"):
             return res
 
@@ -1302,7 +1332,14 @@ class OdooOCRSkill:
             "message": message,
         }
 
-    def extract_and_propose_contact(self, attachment_id: int, dry_run: bool = False):
+    def extract_and_propose_contact(
+        self,
+        attachment_id: int,
+        dry_run: bool = False,
+        sender_id=None,
+        company_id=None,
+        allowed_company_ids=None,
+    ):
         """Extract a business card and return a proposal (T8).
 
         The only thing this tool touches in Odoo is a read-only dedupe against
@@ -1311,6 +1348,10 @@ class OdooOCRSkill:
         proposes to create, and an unreadable card waits in review with the reason
         (the same fail-closed gate T6/T7 apply to the other documents).
         """
+        self.runtime_sender_id = self._to_int(sender_id)
+        self.runtime_rpc_context = self._build_rpc_context(
+            company_id=company_id, allowed_company_ids=allowed_company_ids
+        )
         attachment = self._download_attachment(attachment_id)
         if attachment.get("isError"):
             # A document that never arrived still has a known fate: it waits in
@@ -2595,6 +2636,19 @@ def build_tools():
                         "type": "boolean",
                         "description": "If true, only return the proposal without reporting it to the intake queue",
                     },
+                    "sender_id": {
+                        "type": "integer",
+                        "description": "res.users ID of the message author (for permission/company inheritance)",
+                    },
+                    "company_id": {
+                        "type": "integer",
+                        "description": "Active company ID from Odoo context",
+                    },
+                    "allowed_company_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "Allowed company IDs from Odoo context",
+                    },
                 },
                 "required": ["attachment_id"],
             },
@@ -2735,6 +2789,9 @@ def handle_request(request):
         res = ocr.extract_and_propose_contact(
             attachment_id,
             dry_run=dry_run,
+            sender_id=sender_id,
+            company_id=company_id,
+            allowed_company_ids=allowed_company_ids,
         )
     else:
         return {
