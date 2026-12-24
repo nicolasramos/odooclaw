@@ -21,7 +21,10 @@ import (
 func newTestSystemHandler(t *testing.T, token string, reload func() error) (*SystemHandler, string) {
 	t.Helper()
 	dir := t.TempDir()
-	h := NewSystemHandler(dir, token, reload)
+	// Token-less test handlers run with the explicit no-token opt-in so the
+	// event-handling tests stay focused; the fail-closed contract is covered
+	// by TestSystemHandler_NoTokenConfigured_Rejected.
+	h := NewSystemHandler(dir, token, token == "", reload)
 	return h, dir
 }
 
@@ -151,5 +154,21 @@ func TestSystemHandler_WhitespaceContentRejected(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "MODULES.md") {
 		t.Fatalf("expected error mentioning MODULES.md, got %q", rec.Body.String())
+	}
+}
+
+func TestSystemHandler_NoTokenConfigured_Rejected(t *testing.T) {
+	h := NewSystemHandler(t.TempDir(), "", false, nil)
+	rec := doSystemRequest(h, http.MethodPost, "", `{"event":"modules_md_rebuild","content":"x"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 (fail-closed when no token is configured), got %d", rec.Code)
+	}
+}
+
+func TestSystemHandler_AllowNoToken_Accepts(t *testing.T) {
+	h := NewSystemHandler(t.TempDir(), "", true, nil)
+	rec := doSystemRequest(h, http.MethodPost, "", `{"event":"modules_md_rebuild","content":"x"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 }

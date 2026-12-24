@@ -259,6 +259,11 @@ type OdooConfig struct {
 	AllowFrom          FlexibleStringSlice `json:"allow_from"           env:"ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM"`
 	AllowGroupMentions bool                `json:"allow_group_mentions" env:"ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS"`
 	WebhookToken       string              `json:"webhook_token"        env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN"`
+	// WebhookAllowNoToken explicitly permits the webhook to run without a
+	// configured WebhookToken (local development only). Default false: an
+	// unconfigured token REJECTS every webhook request instead of silently
+	// accepting anyone.
+	WebhookAllowNoToken bool `json:"webhook_allow_no_token" env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_ALLOW_NO_TOKEN"`
 	ReasoningChannelID string              `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
 	// MaxJobsPerUser caps how many cron jobs one Odoo user can own through the
 	// /odooclaw/cron/jobs API (NRA-6603 §3.2). Zero or negative falls back to

@@ -21,6 +21,7 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/channels"
 	"github.com/nicolasramos/odooclaw/pkg/config"
 	"github.com/nicolasramos/odooclaw/pkg/utils"
+	"github.com/nicolasramos/odooclaw/pkg/webhookauth"
 )
 
 type OdooChannel struct {
@@ -219,6 +220,13 @@ func defaultWorkspace() string {
 
 func (c *OdooChannel) Start(ctx context.Context) error {
 	c.SetRunning(true)
+	if c.config.WebhookToken == "" {
+		if c.config.WebhookAllowNoToken {
+			slog.Warn("Odoo webhook running WITHOUT token authentication (webhook_allow_no_token=true); never expose this port to untrusted networks")
+		} else {
+			slog.Error("Odoo webhook has no webhook_token configured; every webhook request will be rejected. Set channels.odoo.webhook_token (shared with Odoo's odooclaw.webhook_token) or webhook_allow_no_token=true for local development")
+		}
+	}
 	slog.Info("Odoo channel started (Webhook Mode)")
 	return nil
 }
@@ -351,10 +359,15 @@ func (c *OdooChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	// Verify webhook token if configured
+	// Verify the shared-secret token. Fail-closed: an unconfigured token
+	// rejects the request unless webhook_allow_no_token was explicitly set.
 	token := r.Header.Get("X-OdooClaw-Token")
-	if c.config.WebhookToken != "" && token != c.config.WebhookToken {
-		slog.Warn("Rejected webhook: invalid token", "remote", r.RemoteAddr)
+	if !webhookauth.Authorized(c.config.WebhookToken, token, c.config.WebhookAllowNoToken) {
+		if c.config.WebhookToken == "" {
+			slog.Error("Rejected Odoo webhook: no webhook_token configured; set channels.odoo.webhook_token (shared with Odoo's odooclaw.webhook_token) or webhook_allow_no_token=true for local development only", "remote", r.RemoteAddr)
+		} else {
+			slog.Warn("Rejected webhook: invalid token", "remote", r.RemoteAddr)
+		}
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -494,10 +507,14 @@ func (c *OdooChannel) serveSystemWebhook(w http.ResponseWriter, r *http.Request)
 	}
 	defer r.Body.Close()
 
-	// Verify webhook token if configured — same behavior as the chat webhook.
+	// Verify the shared-secret token — same fail-closed contract as the chat webhook.
 	token := r.Header.Get("X-OdooClaw-Token")
-	if c.config.WebhookToken != "" && token != c.config.WebhookToken {
-		slog.Warn("Rejected Odoo system webhook: invalid token", "remote", r.RemoteAddr)
+	if !webhookauth.Authorized(c.config.WebhookToken, token, c.config.WebhookAllowNoToken) {
+		if c.config.WebhookToken == "" {
+			slog.Error("Rejected Odoo system webhook: no webhook_token configured; set channels.odoo.webhook_token (shared with Odoo's odooclaw.webhook_token) or webhook_allow_no_token=true for local development only", "remote", r.RemoteAddr)
+		} else {
+			slog.Warn("Rejected Odoo system webhook: invalid token", "remote", r.RemoteAddr)
+		}
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}

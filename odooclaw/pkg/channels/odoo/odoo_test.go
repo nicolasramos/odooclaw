@@ -18,7 +18,7 @@ import (
 
 func TestServeHTTP_IgnoresGroupWhenDisabled(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: false}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: false, WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
@@ -42,7 +42,7 @@ func TestServeHTTP_IgnoresGroupWhenDisabled(t *testing.T) {
 
 func TestServeHTTP_AllowsGroupWhenEnabled(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true, WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
@@ -77,7 +77,7 @@ func TestServeHTTP_AllowsGroupWhenEnabled(t *testing.T) {
 
 func TestServeHTTP_GroupMentionWithPrivateReplyTargetUsesDirectSession(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true, WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
@@ -112,7 +112,7 @@ func TestServeHTTP_GroupMentionWithPrivateReplyTargetUsesDirectSession(t *testin
 
 func TestServeHTTP_AllowsDMEvenWhenGroupDisabled(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: false}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: false, WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
@@ -175,6 +175,12 @@ const testSystemContent = "# Installed Odoo Modules\n\n## account\nAccounting\n"
 func newSystemTestChannel(t *testing.T, cfg config.OdooConfig, workspace string) (*OdooChannel, *bus.MessageBus, *int) {
 	t.Helper()
 	messageBus := bus.NewMessageBus()
+	// Token-less test channels run with the explicit no-token opt-in so the
+	// event-handling tests stay focused; the fail-closed contract is covered
+	// by TestSystemWebhook_NoTokenConfigured_Rejected.
+	if cfg.WebhookToken == "" {
+		cfg.WebhookAllowNoToken = true
+	}
 	channel, err := NewOdooChannel(cfg, messageBus, workspace)
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
@@ -399,7 +405,7 @@ func TestWebhookExtraPaths_IncludesSystemPath(t *testing.T) {
 
 func TestSystemWebhook_ResetterErrorDoesNotFailRequest(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
@@ -409,5 +415,40 @@ func TestSystemWebhook_ResetterErrorDoesNotFailRequest(t *testing.T) {
 	w := doSystemRequest(t, channel, http.MethodPost, "/webhook/odoo/system", `{"event":"modules_changed"}`, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (TTL 60s remains fallback); body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestServeHTTP_NoTokenConfigured_Rejected(t *testing.T) {
+	messageBus := bus.NewMessageBus()
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true}, messageBus, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewOdooChannel() error = %v", err)
+	}
+
+	body := `{"message_id":103,"model":"discuss.channel","res_id":30,"author_id":7,"author_user_id":8,"author_name":"Mitchell Admin","body":"hola","is_dm":true,"reply_token":"tok-103"}`
+	req := httptest.NewRequest(http.MethodPost, "/webhook/odoo", strings.NewReader(body))
+	w := httptest.NewRecorder()
+
+	channel.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("ServeHTTP() status = %d, want 401 (fail-closed when no token is configured)", w.Code)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if msg, ok := messageBus.ConsumeInbound(ctx); ok {
+		t.Fatalf("expected no inbound message on 401, got %+v", msg)
+	}
+}
+
+func TestSystemWebhook_NoTokenConfigured_Rejected(t *testing.T) {
+	messageBus := bus.NewMessageBus()
+	channel, err := NewOdooChannel(config.OdooConfig{}, messageBus, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewOdooChannel() error = %v", err)
+	}
+	w := doSystemRequest(t, channel, http.MethodPost, "/webhook/odoo/system", `{"event":"modules_changed"}`, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (fail-closed when no token is configured); body=%s", w.Code, w.Body.String())
 	}
 }
