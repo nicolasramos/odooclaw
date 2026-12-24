@@ -10,7 +10,9 @@
       "enabled": true,
       "webhook_host": "0.0.0.0",
       "webhook_port": 18790,
-      "webhook_path": "/webhook/odoo"
+      "webhook_path": "/webhook/odoo",
+      "webhook_token": "${ODOOCLAW_WEBHOOK_TOKEN}",
+      "webhook_allow_no_token": false
     }
   },
   "providers": {

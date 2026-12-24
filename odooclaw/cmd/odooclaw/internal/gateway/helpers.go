@@ -142,6 +142,7 @@ func gatewayCmd(debug bool) error {
 	systemHandler := channels.NewSystemHandler(
 		cfg.WorkspacePath(),
 		cfg.Channels.Odoo.WebhookToken,
+		cfg.Channels.Odoo.WebhookAllowNoToken,
 		func() error {
 			if m := agentLoop.GetMCPManager(); m != nil {
 				return m.ReloadValidatorFromTools()

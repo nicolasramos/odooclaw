@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nicolasramos/odooclaw/pkg/logger"
+	"github.com/nicolasramos/odooclaw/pkg/webhookauth"
 )
 
 // SystemHandler handles module sync events from Odoo via the /system endpoint.
@@ -24,6 +25,7 @@ import (
 type SystemHandler struct {
 	workspace       string
 	token           string
+	allowNoToken    bool
 	reloadValidator func() error
 }
 
@@ -39,14 +41,17 @@ var ErrEmptyContent = errors.New("empty content")
 // NewSystemHandler creates a SystemHandler.
 //
 // workspace is the directory where MODULES.md is written on a rebuild event.
-// token is the expected X-OdooClaw-Token header value; an empty token disables
-// authentication (matching the OdooChannel webhook behaviour).
+// token is the expected X-OdooClaw-Token header value. allowNoToken explicitly
+// permits running without a configured token (local development only); when
+// false, an empty token REJECTS every request (fail-closed, matching the
+// OdooChannel webhook contract).
 // reloadValidator is invoked on a modules_changed event to rebuild the MCP tool
 // validator; it may be nil to make modules_changed a no-op.
-func NewSystemHandler(workspace, token string, reloadValidator func() error) *SystemHandler {
+func NewSystemHandler(workspace, token string, allowNoToken bool, reloadValidator func() error) *SystemHandler {
 	return &SystemHandler{
 		workspace:       workspace,
 		token:           token,
+		allowNoToken:    allowNoToken,
 		reloadValidator: reloadValidator,
 	}
 }
@@ -57,18 +62,25 @@ func (h *SystemHandler) WebhookPath() string {
 }
 
 // ServeHTTP handles module sync events. Only POST is allowed. The request is
-// authenticated with the X-OdooClaw-Token header when a token is configured.
+// authenticated with the X-OdooClaw-Token header; an unconfigured token
+// rejects unless allowNoToken was explicitly set (fail-closed).
 func (h *SystemHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Verify token if configured (same contract as OdooChannel).
-	if h.token != "" && r.Header.Get("X-OdooClaw-Token") != h.token {
-		logger.WarnCF("channels", "Rejected system event: invalid token", map[string]any{
-			"remote": r.RemoteAddr,
-		})
+	// Verify the shared-secret token (same fail-closed contract as OdooChannel).
+	if !webhookauth.Authorized(h.token, r.Header.Get("X-OdooClaw-Token"), h.allowNoToken) {
+		if h.token == "" {
+			logger.ErrorCF("channels", "Rejected system event: no token configured; set channels.odoo.webhook_token (or webhook_allow_no_token=true for local development only)", map[string]any{
+				"remote": r.RemoteAddr,
+			})
+		} else {
+			logger.WarnCF("channels", "Rejected system event: invalid token", map[string]any{
+				"remote": r.RemoteAddr,
+			})
+		}
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
