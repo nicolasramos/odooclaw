@@ -22,7 +22,7 @@ const wantInvoiceRef = "media://odoo-attachment/876"
 func postChatWebhook(t *testing.T, body string) bus.InboundMessage {
 	t.Helper()
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}

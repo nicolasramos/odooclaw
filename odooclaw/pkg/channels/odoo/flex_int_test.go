@@ -69,7 +69,7 @@ func TestWebhookPayload_FlexIntAcceptsVariants(t *testing.T) {
 // End to end through ServeHTTP: the message must reach the bus, not be dropped.
 func TestServeHTTP_ProcessesMessageWhenAuthorUserIDIsFalse(t *testing.T) {
 	messageBus := bus.NewMessageBus()
-	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true}, messageBus, t.TempDir())
+	channel, err := NewOdooChannel(config.OdooConfig{AllowGroupMentions: true, WebhookAllowNoToken: true}, messageBus, t.TempDir())
 	if err != nil {
 		t.Fatalf("NewOdooChannel() error = %v", err)
 	}
