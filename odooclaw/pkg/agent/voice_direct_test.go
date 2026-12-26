@@ -86,10 +86,11 @@ func TestVoiceAndInvoiceMarkersAreDisjoint(t *testing.T) {
 
 func TestParseVoiceTranscript(t *testing.T) {
 	cases := []struct {
-		name     string
-		raw      string
-		wantText string
-		wantLang string
+		name       string
+		raw        string
+		wantText   string
+		wantLang   string
+		wantReason string
 	}{
 		{
 			name:     "whisper-stt json payload (the real shape)",
@@ -114,20 +115,68 @@ func TestParseVoiceTranscript(t *testing.T) {
 			wantText: "",
 		},
 		{
-			name:     "explicit failure yields no transcript",
-			raw:      `{"success": false, "text": "should not be used"}`,
-			wantText: "",
+			name:       "explicit failure yields no transcript",
+			raw:        `{"success": false, "text": "should not be used"}`,
+			wantText:   "",
+			wantReason: "",
+		},
+		{
+			// NRA-6364: the server encodes failures with the reason, and the
+			// reason must survive the trip so the user sees WHY.
+			name:       "failure payload carries its reason",
+			raw:        `{"success": false, "message": "faster-whisper backend not installed", "method": ""}`,
+			wantText:   "",
+			wantReason: "faster-whisper backend not installed",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			text, lang := parseVoiceTranscript(tc.raw)
+			text, lang, reason := parseVoiceTranscript(tc.raw)
 			if text != tc.wantText {
 				t.Errorf("text = %q, want %q", text, tc.wantText)
 			}
 			if lang != tc.wantLang {
 				t.Errorf("language = %q, want %q", lang, tc.wantLang)
+			}
+			if reason != tc.wantReason {
+				t.Errorf("reason = %q, want %q", reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestFailureReasonFromToolContent(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "json failure payload is unwrapped",
+			content: `{"success": false, "message": "Whisper API error: connection refused"}`,
+			want:    "Whisper API error: connection refused",
+		},
+		{
+			name:    "plain text passes through",
+			content: "  Download error: HTTP 500  ",
+			want:    "Download error: HTTP 500",
+		},
+		{
+			name:    "json without a message falls back to the raw content",
+			content: `{"success": false}`,
+			want:    `{"success": false}`,
+		},
+		{
+			name:    "empty content stays empty",
+			content: "   ",
+			want:    "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := failureReasonFromToolContent(tc.content); got != tc.want {
+				t.Errorf("failureReasonFromToolContent(%q) = %q, want %q", tc.content, got, tc.want)
 			}
 		})
 	}

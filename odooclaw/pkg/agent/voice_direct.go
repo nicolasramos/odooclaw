@@ -88,11 +88,17 @@ func handleVoiceAttachment(
 		if toolResult.Err != nil {
 			errMsg = toolResult.Err.Error()
 		}
-		return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, errMsg)
+		// The server encodes failures as {"success": false, "message": reason}
+		// (NRA-6364); unwrap it so the user-facing notice carries the reason,
+		// not a JSON blob. Plain-text errors pass through untouched.
+		return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, failureReasonFromToolContent(errMsg))
 	}
 
-	transcript, language := parseVoiceTranscript(toolResult.ForLLM)
+	transcript, language, failureReason := parseVoiceTranscript(toolResult.ForLLM)
 	if transcript == "" {
+		if failureReason != "" {
+			return "", fmt.Errorf("%s failed: %s", whisperTranscribeTool, failureReason)
+		}
 		return "", errors.New("whisper-transcribe returned an empty transcript")
 	}
 
@@ -113,12 +119,18 @@ func handleVoiceAttachment(
 //	{"success": true, "text": "Hola...", "language": "es", "method": "whisper_api",
 //	 "message": "Transcription complete. Use this text as the user's message."}
 //
-// A plain-text answer is accepted too, so a future server version that returns
-// the transcript directly keeps working.
-func parseVoiceTranscript(raw string) (string, string) {
+// A failure answers with:
+//
+//	{"success": false, "message": "<reason>", "method": "..."}
+//
+// In that case the transcript is empty and failureReason carries the server's
+// message so the caller can tell the user WHY the note could not be transcribed
+// (NRA-6364, honest failure). A plain-text answer is accepted too, so a future
+// server version that returns the transcript directly keeps working.
+func parseVoiceTranscript(raw string) (text, language, failureReason string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", ""
+		return "", "", ""
 	}
 
 	if strings.HasPrefix(trimmed, "{") {
@@ -126,16 +138,96 @@ func parseVoiceTranscript(raw string) (string, string) {
 			Text     string `json:"text"`
 			Language string `json:"language"`
 			Success  *bool  `json:"success"`
+			Message  string `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
 			if payload.Success != nil && !*payload.Success {
-				return "", ""
+				return "", "", strings.TrimSpace(payload.Message)
 			}
-			return strings.TrimSpace(payload.Text), payload.Language
+			return strings.TrimSpace(payload.Text), payload.Language, ""
 		}
 	}
 
-	return trimmed, ""
+	return trimmed, "", ""
+}
+
+// failureReasonFromToolContent extracts the human-readable reason from a tool
+// error payload. The whisper-stt server encodes failures as JSON
+// ({"success": false, "message": reason}); anything else is returned as-is.
+func failureReasonFromToolContent(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "{") {
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
+			if reason := strings.TrimSpace(payload.Message); reason != "" {
+				return reason
+			}
+		}
+	}
+	return trimmed
+}
+
+// formatVoiceFailureNotice renders the honest-failure PROMPT for a voice-note
+// turn whose transcription failed (NRA-6364). It replaces the addon marker in
+// the message shown to the model, so it must never re-match voiceMarkerRe and
+// must carry the raw reason verbatim: the model needs it to explain the failure
+// in its own words.
+//
+// This string is addressed TO THE MODEL, never shown to the user: when the
+// model stays silent it must not become the reply (review r1) — that audience
+// gets formatVoiceUserNotice instead, and the raw reason only goes to the log.
+func formatVoiceFailureNotice(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "unknown error"
+	}
+	return fmt.Sprintf(
+		"🎤 (Nota de voz no transcrita: %s. El usuario ha enviado un audio que no se pudo procesar. "+
+			"Respóndele que la nota de voz no se pudo transcribir y pídele que la vuelva a enviar o que la escriba.)",
+		reason,
+	)
+}
+
+// voiceFailureCategory maps a raw failure reason to one short Spanish category
+// for the end user (NRA-6364 review r1: the raw technical dump — tool names,
+// pip instructions, English errno text — goes to the log only). Order matters:
+// availability and emptiness are more specific than connectivity.
+func voiceFailureCategory(reason string) string {
+	r := strings.ToLower(reason)
+	switch {
+	case strings.Contains(r, "not registered") ||
+		strings.Contains(r, "backend not installed") ||
+		strings.Contains(r, "backend_missing"):
+		return "la transcripción no está disponible en este servidor"
+	case strings.Contains(r, "empty transcript") ||
+		strings.Contains(r, "empty text"):
+		return "el audio está vacío o no se puede escuchar"
+	case strings.Contains(r, "connection refused") ||
+		strings.Contains(r, "timeout") ||
+		strings.Contains(r, "unreachable") ||
+		strings.Contains(r, "no such host") ||
+		strings.Contains(r, "api error") ||
+		strings.Contains(r, "network"):
+		return "el servicio de transcripción no responde"
+	default:
+		return "no se ha podido procesar el audio"
+	}
+}
+
+// formatVoiceUserNotice renders the human, audience-correct FALLBACK for a
+// failed voice-note turn (NRA-6364 review r1). It is what the user sees when
+// the model ends the turn without content, so it must: address the person in
+// second person (never "El usuario"), contain no instructions to the model
+// ("Respóndele"), no install terms ("pip", "STT_PROVIDER"), no raw English
+// technical reason, and never re-match voiceMarkerRe. One short sentence plus
+// one Spanish category; the raw reason stays in the gateway log.
+func formatVoiceUserNotice(reason string) string {
+	return fmt.Sprintf(
+		"🎤 No he podido escuchar tu nota de voz (%s). ¿Me la escribes o la vuelves a enviar?",
+		voiceFailureCategory(reason),
+	)
 }
 
 // formatVoiceTranscript renders the transcript as the user's message, so the

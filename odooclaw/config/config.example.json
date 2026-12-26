@@ -331,12 +331,7 @@
           "command": "whisper-stt-mcp.py",
           "args": [],
           "env": {
-            "PYTHONUNBUFFERED": "1",
-            "OPENAI_API_KEY": "${OPENAI_API_KEY}",
-            "STT_PROVIDER": "${STT_PROVIDER}",
-            "STT_API_BASE": "${STT_API_BASE}",
-            "STT_API_KEY": "${STT_API_KEY}",
-            "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
+            "PYTHONUNBUFFERED": "1"
           }
         },
         "edge-tts": {
