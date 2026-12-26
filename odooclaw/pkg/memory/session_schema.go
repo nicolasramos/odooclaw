@@ -36,6 +36,48 @@ type SessionMemory struct {
 	// agreed, the ids touched and the procedure followed) plus the promotion
 	// outcome. It is the bridge between a finished session and a learned skill.
 	Closed *SessionClose `json:"closed,omitempty"`
+
+	// PendingBatch accumulates the changes proposed in this session that are
+	// waiting to be applied as one batch. LastBatch points at the batch the
+	// session applied last, so a rollback survives the run without asking the
+	// model to carry ids across turns. FailedAttempts remembers the modules
+	// that broke the registry, so the next attempt is refused before it
+	// reaches Odoo. All three are optional: a session file written before
+	// NRA-6016 loads unchanged.
+	PendingBatch   []PendingChange `json:"pending_batch,omitempty"`
+	LastBatch      *BatchRef       `json:"last_batch,omitempty"`
+	FailedAttempts []FailedAttempt `json:"failed_attempts,omitempty"`
+}
+
+// PendingChange is one change waiting in the session's batch, in the order
+// the agent proposed it. The ledger keeps the payload; the session only needs
+// enough to show the pending batch and to detect a repeated proposal.
+type PendingChange struct {
+	ChangeID  int       `json:"change_id"`
+	Reference string    `json:"reference,omitempty"`
+	Kind      string    `json:"kind,omitempty"`
+	Target    string    `json:"target,omitempty"`
+	AddedAt   time.Time `json:"added_at"`
+}
+
+// BatchRef points at a batch in the ledger: the id the rollback call needs
+// and the state the session last saw.
+type BatchRef struct {
+	BatchID   int       `json:"batch_id"`
+	Reference string    `json:"reference,omitempty"`
+	Status    string    `json:"status,omitempty"`
+	At        time.Time `json:"at"`
+}
+
+// FailedAttempt is a module apply that broke the registry, kept structured
+// so the session can refuse the same attempt without paying Odoo again.
+type FailedAttempt struct {
+	Module     string    `json:"module"`
+	Model      string    `json:"model,omitempty"`
+	Dependency string    `json:"dependency,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	Reference  string    `json:"reference,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // DocumentContext identifies the record currently being processed.

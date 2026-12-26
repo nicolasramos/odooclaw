@@ -138,6 +138,19 @@ func TestClaimsGuardKeepsClaimWithApply(t *testing.T) {
 	}
 }
 
+// A batch apply reports the application inside changes[] and at top level;
+// the guard must see it (NRA-6016: the batch payload is the real shape).
+func TestClaimsGuardKeepsClaimWithBatchApply(t *testing.T) {
+	final := "Batch EVB-0007 applied: field, view and automation are in place."
+	response := runGuardTurn(t, nil, "dev_batch_apply",
+		tools.NewToolResult(`{"id":7,"reference":"EVB-0007","status":"applied","proof":[{"kind":"field"}],"changes":[{"id":147,"status":"applied","proof":{"field_id":1}}]}`),
+		final)
+
+	if response != final {
+		t.Fatalf("answer modified without reason: %q", response)
+	}
+}
+
 // dev_apply_change reports the application as a top level status.
 func TestClaimsGuardKeepsClaimWithApplyStatus(t *testing.T) {
 	final := "Aplicado: la vista sale.order_pending ya existe."
