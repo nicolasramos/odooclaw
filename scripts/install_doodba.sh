@@ -231,8 +231,12 @@ llm_provider_defaults() {
   local provider="$1"
   DEFAULT_MODEL="gpt-4o-mini"
   DEFAULT_BASE="https://api.openai.com/v1"
+  # Model names and API bases must be resolvable by the gateway (the
+  # ModelList registry in odooclaw/pkg/config/defaults.go): an unknown model
+  # kills startup with "model ... not found in model_list or providers"
+  # (NRA-6291 verify D2). claude-sonnet-4-20250514 is in no registry entry.
   case "$provider" in
-    anthropic)   DEFAULT_MODEL="claude-sonnet-4-20250514"; DEFAULT_BASE="https://api.anthropic.com" ;;
+    anthropic)   DEFAULT_MODEL="claude-sonnet-4.6"; DEFAULT_BASE="https://api.anthropic.com/v1" ;;
     openrouter)  DEFAULT_MODEL="openai/gpt-4o-mini"; DEFAULT_BASE="https://openrouter.ai/api/v1" ;;
     groq)        DEFAULT_MODEL="llama-3.3-70b-versatile"; DEFAULT_BASE="https://api.groq.com/openai/v1" ;;
     ollama)      DEFAULT_MODEL="llama3"; DEFAULT_BASE="http://host.docker.internal:11434/v1" ;;
@@ -628,6 +632,15 @@ phase_generate_configs() {
     cp "$env_file" "${env_file}.bak.$(date +%s)"
     log "Existing ${env_file} backed up."
 
+    # NRA-6291 r7 (N2): capture the existing reply token BEFORE the block
+    # removal below, so a re-run reuses it instead of rotating it away from
+    # the Odoo-side parameter (this route has no XML-RPC auto-config that
+    # could re-mirror a new value).
+    if grep -q "^ODOOCLAW_REPLY_TOKEN=" "$env_file"; then
+      CFG_REPLY_TOKEN_PREV="$(sed -nE 's/^ODOOCLAW_REPLY_TOKEN=(.*)$/\1/p' "$env_file" | head -1)"
+      log "Reusing existing ODOOCLAW_REPLY_TOKEN (not rotating on re-run)."
+    fi
+
     # Remove old OdooClaw block if present (idempotent)
     if grep -q "# OdooClaw Settings" "$env_file"; then
       log "Removing old OdooClaw settings block from ${env_file}..."
@@ -636,6 +649,20 @@ phase_generate_configs() {
   else
     mkdir -p "$(dirname "$env_file")"
     touch "$env_file"
+  fi
+
+  # NRA-6291 r6 (UX blocker): per-install reply token for the module's
+  # default-deny webhook controller. Written to the gateway env below; the
+  # Odoo-side parameter odooclaw.reply_token is mirrored by the printed
+  # post-install step (the Doodba Odoo has no stable host-side URL from the
+  # installer, so there is no XML-RPC auto-config on this route).
+  # NRA-6291 r7 (N2): reuse the token captured above when present.
+  if [ -n "${CFG_REPLY_TOKEN_PREV:-}" ]; then
+    CFG_REPLY_TOKEN="$CFG_REPLY_TOKEN_PREV"
+  elif command -v openssl >/dev/null 2>&1; then
+    CFG_REPLY_TOKEN="$(openssl rand -hex 32)"
+  else
+    CFG_REPLY_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
   fi
 
   {
@@ -660,10 +687,24 @@ phase_generate_configs() {
     echo "ODOOCLAW_AGENTS_DEFAULTS_MODEL=${CFG_LLM_MODEL}"
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_KEY=\${OPENAI_API_KEY}"
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_BASE=\${OPENAI_API_BASE}"
+    if [ "$CFG_LLM_PROVIDER" = "anthropic" ]; then
+      echo "# NRA-6291 verify D2: wire the anthropic provider slots — without them the"
+      echo "# gateway model-list conversion produces no anthropic entry and startup dies."
+      echo "ODOOCLAW_PROVIDERS_ANTHROPIC_API_KEY=\${OPENAI_API_KEY}"
+      echo "ODOOCLAW_PROVIDERS_ANTHROPIC_API_BASE=\${OPENAI_API_BASE}"
+    fi
     echo "ODOOCLAW_CHANNELS_ODOO_ENABLED=true"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo"
+    echo "# NRA-6291 verify D1/D4: the gateway shared HTTP server binds 127.0.0.1:18790"
+    echo "# by default; without these keys the published compose port answers"
+    echo "# connection refused (same defect as the native installer, fixed there)."
+    echo "ODOOCLAW_GATEWAY_HOST=0.0.0.0"
+    echo "ODOOCLAW_GATEWAY_PORT=18790"
+    echo "# NRA-6291 r6: reply token for the module's default-deny webhook controller."
+    echo "# Set the SAME value as the Odoo system parameter odooclaw.reply_token (printed step 3)."
+    echo "ODOOCLAW_REPLY_TOKEN=${CFG_REPLY_TOKEN}"
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM="
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS=false"
     echo "ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID="
@@ -679,6 +720,12 @@ phase_generate_configs() {
     fi
     echo "# End OdooClaw Settings"
   } >> "$env_file"
+
+  # NRA-6291 r8 (BLOQ r7): the file holds secrets (ODOO_PASSWORD,
+  # OPENAI_API_KEY, reply token) and the install guide documents it as
+  # chmod 600 — without this line the umask (022) leaves it 644 (measured).
+  # The native installer does the same on its env file.
+  chmod 600 "$env_file"
 
   ok "Environment written to ${env_file}"
 
@@ -826,13 +873,22 @@ services:
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo
+      # NRA-6291 verify D1/D4: gateway bind — compose `environment:` wins over
+      # env_file, so both carry the keys (mirrors .docker/odoo.env above).
+      - ODOOCLAW_GATEWAY_HOST=0.0.0.0
+      - ODOOCLAW_GATEWAY_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM=${ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM:-}
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS=${ODOOCLAW_CHANNELS_ODOO_ALLOW_GROUP_MENTIONS:-false}
       - ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID=${ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID:-}
       - ODOOCLAW_REDIS_URL=redis://redis:6379/0
       - ODOOCLAW_JOB_STORE=odoo
     ports:
-      - "18790:18790"
+      # NRA-6291 r6 (Seguridad R1): restrict the host-side publish to
+      # loopback — the gateway only needs to be reachable from the odoo
+      # container (same Docker network). The unrestricted line was
+      # pre-existing but dead while the gateway bound 127.0.0.1 inside the
+      # container; the D1 bind fix activated it.
+      - "127.0.0.1:18790:18790"
     volumes:
       - odooclaw_data:/home/odooclaw/.odooclaw
       - ./odooclaw/config/config.json:/home/odooclaw/.odooclaw/config.json:ro
@@ -929,9 +985,14 @@ phase_post_install() {
   printf '  %b2. In Odoo, install the module:%b\n' "$BOLD" "$RESET"
   printf "     Go to Apps -> search 'OdooClaw' -> Install\n\n"
 
-  printf '  %b3. Configure the webhook in Odoo:%b\n' "$BOLD" "$RESET"
+  printf '  %b3. Configure the webhook and reply token in Odoo:%b\n' "$BOLD" "$RESET"
   printf '     Go to Settings -> Technical -> Parameters -> System Parameters\n'
-  printf '     Create: %bodooclaw.webhook_url%b = %bhttp://odooclaw:18790/webhook/odoo%b\n\n' "$BOLD" "$RESET" "$BOLD" "$RESET"
+  printf '     Create: %bodooclaw.webhook_url%b = %bhttp://odooclaw:18790/webhook/odoo%b\n' "$BOLD" "$RESET" "$BOLD" "$RESET"
+  printf '     Also create: %bodooclaw.reply_token%b = the value of the\n' "$BOLD" "$RESET"
+  printf '     ODOOCLAW_REPLY_TOKEN line in .docker/odoo.env (generated by the installer).\n'
+  printf '     The gateway sends it as X-OdooClaw-Token; without a matching token\n'
+  printf '     the module rejects webhook calls with 401 "no security configuration".\n'
+  printf '     Restart the odoo service afterwards so workers pick the value up.\n\n'
 
   printf '  %b4. Test in Odoo Discuss:%b\n' "$BOLD" "$RESET"
   printf '     Open a conversation and type %b@OdooClaw hello%b\n\n' "$BOLD" "$RESET"
