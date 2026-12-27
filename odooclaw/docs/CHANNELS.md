@@ -314,13 +314,6 @@ Credentials come from the QQ bot developer console.
 The gateway connects to the camera's HTTP API. This channel is for hardware
 demos; it has no authentication beyond `allow_from`.
 
-## Voice Calls (Twilio)
-
-Speech-to-speech telephone calls. Configured under `voice.call`, NOT under
-`channels` — and **fail-closed**: an empty `allow_list` denies every caller
-(the opposite of `allow_from` elsewhere). Requires `stt`/`tts` endpoints and
-`auth_token`. Full reference: [VOICE_CALLS.md](VOICE_CALLS.md).
-
 ## One bot per channel, several channels per bot
 
 You can enable as many channels as you want at the same time. To send different

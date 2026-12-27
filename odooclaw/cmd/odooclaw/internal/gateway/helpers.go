@@ -27,7 +27,6 @@ import (
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/qq"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/slack"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/telegram"
-	_ "github.com/nicolasramos/odooclaw/pkg/channels/voice"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/wecom"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/whatsapp"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/whatsapp_native"
