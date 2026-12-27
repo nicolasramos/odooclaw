@@ -413,3 +413,138 @@ func TestJobsAPI_Methods(t *testing.T) {
 	}
 }
 
+// Ownership migration: scope=all lists every job with its owner, channel and
+// destination, so Odoo can find the jobs that were born without an owner.
+func TestJobsAPI_ListScopeAll(t *testing.T) {
+	cs, api, _ := newTestJobsAPI(t, 50)
+	seedJob(t, cs, "seven-a", "7", CronSchedule{Kind: "every", EveryMS: int64Ptr(86400000)})
+	seedJob(t, cs, "unowned-d", "", CronSchedule{Kind: "every", EveryMS: int64Ptr(3600000)})
+	jobs := cs.ListAllJobs()
+	for i := range jobs {
+		if jobs[i].Name == "unowned-d" {
+			j := jobs[i]
+			j.Payload.To = "discuss.channel_656"
+			if err := cs.UpdateJob(&j); err != nil {
+				t.Fatalf("UpdateJob: %v", err)
+			}
+		}
+	}
+
+	w, r := apiRequest(http.MethodGet, "/odooclaw/cron/jobs?scope=all", nil, testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var out struct {
+		Jobs []map[string]any `json:"jobs"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.Jobs) != 2 {
+		t.Fatalf("got %d jobs, want 2: %s", len(out.Jobs), w.Body.String())
+	}
+	for _, j := range out.Jobs {
+		switch j["name"] {
+		case "seven-a":
+			if j["owner"] != "7" {
+				t.Errorf("seven-a owner = %v, want 7", j["owner"])
+			}
+		case "unowned-d":
+			if j["owner"] != "" {
+				t.Errorf("unowned-d owner = %v, want empty", j["owner"])
+			}
+			if j["to"] != "discuss.channel_656" {
+				t.Errorf("unowned-d to = %v, want discuss.channel_656", j["to"])
+			}
+			if j["channel"] != "odoo" {
+				t.Errorf("unowned-d channel = %v, want odoo", j["channel"])
+			}
+		default:
+			t.Errorf("unexpected job: %v", j)
+		}
+	}
+}
+
+// Adoption: POST /{id}/adopt stamps the owner of an orphan job, is idempotent
+// for the same owner, never steals a job from another owner and never
+// touches an unknown id silently.
+func TestJobsAPI_Adopt(t *testing.T) {
+	cs, api, storePath := newTestJobsAPI(t, 50)
+	orphan := seedJob(t, cs, "orphan", "", CronSchedule{Kind: "every", EveryMS: int64Ptr(3600000)})
+	owned := seedJob(t, cs, "owned", "8", CronSchedule{Kind: "every", EveryMS: int64Ptr(3600000)})
+
+	w, r := apiRequest(http.MethodPost, "/odooclaw/cron/jobs/no-such-job/adopt", []byte(`{"user_id":7}`), testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown job: status = %d, want 404", w.Code)
+	}
+
+	w, r = apiRequest(http.MethodPost, "/odooclaw/cron/jobs/"+orphan.ID+"/adopt", []byte(`{}`), testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("missing user_id: status = %d, want 400", w.Code)
+	}
+
+	w, r = apiRequest(http.MethodPost, "/odooclaw/cron/jobs/"+orphan.ID+"/adopt", []byte(`{"user_id":7}`), testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("adopt orphan: status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	job, _ := decodeJob(t, w.Body.Bytes())["job"].(map[string]any)
+	if job["owner"] != "7" {
+		t.Errorf("adopted owner = %v, want 7", job["owner"])
+	}
+
+	// Persisted to disk: a fresh service reads the owner back.
+	reloaded := NewCronService(storePath, nil)
+	got := reloaded.GetJob(orphan.ID)
+	if got == nil || got.Payload.SessionUser != "7" {
+		t.Fatalf("owner not persisted: %+v", got)
+	}
+
+	// It now answers the owner's list.
+	w, r = apiRequest(http.MethodGet, "/odooclaw/cron/jobs?user_id=7", nil, testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list after adopt: status = %d", w.Code)
+	}
+	var list struct {
+		Jobs []map[string]any `json:"jobs"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(list.Jobs) != 1 || list.Jobs[0]["id"] != orphan.ID {
+		t.Fatalf("user 7 list after adopt = %s", w.Body.String())
+	}
+
+	// Same owner again: idempotent 200.
+	w, r = apiRequest(http.MethodPost, "/odooclaw/cron/jobs/"+orphan.ID+"/adopt", []byte(`{"user_id":7}`), testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("idempotent adopt: status = %d, want 200", w.Code)
+	}
+
+	// Somebody else's job: 409, never stolen.
+	w, r = apiRequest(http.MethodPost, "/odooclaw/cron/jobs/"+owned.ID+"/adopt", []byte(`{"user_id":7}`), testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("adopt owned job: status = %d, want 409", w.Code)
+	}
+	if cur := cs.GetJob(owned.ID); cur.Payload.SessionUser != "8" {
+		t.Fatalf("owned job changed owner to %q", cur.Payload.SessionUser)
+	}
+
+	// Wrong method and missing token keep the usual shapes.
+	w, r = apiRequest(http.MethodGet, "/odooclaw/cron/jobs/"+orphan.ID+"/adopt", nil, testAPIToken)
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET adopt: status = %d, want 405", w.Code)
+	}
+	w, r = apiRequest(http.MethodPost, "/odooclaw/cron/jobs/"+orphan.ID+"/adopt", []byte(`{"user_id":7}`), "")
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("adopt without token: status = %d, want 401", w.Code)
+	}
+}
