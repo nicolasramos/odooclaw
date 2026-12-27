@@ -1174,7 +1174,7 @@ func (al *AgentLoop) runAgentLoop(
 	}
 
 	// 5. Run LLM iteration loop
-	finalContent, iteration, err := al.runLLMIteration(ctx, agent, messages, opts)
+	finalContent, iteration, toolCalls, err := al.runLLMIteration(ctx, agent, messages, opts)
 	if err != nil {
 		return "", err
 	}
@@ -1198,11 +1198,17 @@ func (al *AgentLoop) runAgentLoop(
 
 	// 8. Optional: send response via bus
 	if opts.SendResponse {
-		al.bus.PublishOutbound(ctx, bus.OutboundMessage{
+		outMsg := bus.OutboundMessage{
 			Channel: opts.Channel,
 			ChatID:  opts.ChatID,
 			Content: finalContent,
-		})
+		}
+		// Signal how many tool calls this response used; channels with
+		// per-call limits (voice calls, NRA-6794) enforce them on this.
+		if toolCalls > 0 {
+			outMsg.Metadata = map[string]string{"tool_calls": strconv.Itoa(toolCalls)}
+		}
+		al.bus.PublishOutbound(ctx, outMsg)
 	}
 
 	// 9. Log response
@@ -1275,14 +1281,18 @@ func (al *AgentLoop) handleReasoning(
 }
 
 // runLLMIteration executes the LLM call loop with tool handling.
+// runLLMIteration executes the LLM call loop with tool handling. It returns
+// the final content, the iteration count and the total number of tool calls
+// performed (channels with per-call limits consume the latter — NRA-6794).
 func (al *AgentLoop) runLLMIteration(
 	ctx context.Context,
 	agent *AgentInstance,
 	messages []providers.Message,
 	opts processOptions,
-) (string, int, error) {
+) (string, int, int, error) {
 	iteration := 0
 	var finalContent string
+	var totalToolCalls int
 	// outcomes keeps what the tools of this run really returned, so the final
 	// answer can be checked against actions the engine actually performed.
 	var outcomes []toolOutcome
@@ -1506,7 +1516,7 @@ func (al *AgentLoop) runLLMIteration(
 					"iteration": iteration,
 					"error":     err.Error(),
 				})
-			return "", iteration, fmt.Errorf("LLM call failed after retries: %w", err)
+			return "", iteration, totalToolCalls, fmt.Errorf("LLM call failed after retries: %w", err)
 		}
 
 		go al.handleReasoning(
@@ -1551,6 +1561,7 @@ func (al *AgentLoop) runLLMIteration(
 		for _, tc := range response.ToolCalls {
 			normalizedToolCalls = append(normalizedToolCalls, providers.NormalizeToolCall(tc))
 		}
+		totalToolCalls += len(normalizedToolCalls)
 
 		// Log tool calls
 		toolNames := make([]string, 0, len(normalizedToolCalls))
@@ -1710,7 +1721,7 @@ func (al *AgentLoop) runLLMIteration(
 		}
 	}
 
-	return finalContent, iteration, nil
+	return finalContent, iteration, totalToolCalls, nil
 }
 
 // updateToolContexts updates the context for tools that need channel/chatID info.

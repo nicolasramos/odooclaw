@@ -69,8 +69,83 @@ type Config struct {
 // /v1/audio/transcriptions or /v1/audio/speech works without code changes:
 // Phonon, faster-whisper's server, Qwen3-TTS, Piper or a cloud API.
 type VoiceConfig struct {
-	STT STTConfig `json:"stt,omitempty"`
-	TTS TTSConfig `json:"tts,omitempty"`
+	STT  STTConfig       `json:"stt,omitempty"`
+	TTS  TTSConfig       `json:"tts,omitempty"`
+	Call VoiceCallConfig `json:"call,omitempty"`
+}
+
+// VoiceCallConfig configures the real-time voice call channel (NRA-6794 F1):
+// an inbound telephone channel (Twilio Media Streams over WebSocket) that
+// transcribes each caller turn, runs the regular agent with its tools and
+// gates, and synthesizes the response back as audio.
+//
+// Security defaults are fail-closed: an empty AllowList denies every caller
+// (voice is public ingress — the opposite of chat channels), and webhooks
+// without a valid operator signature are rejected.
+type VoiceCallConfig struct {
+	Enabled  bool   `json:"enabled"                env:"ODOOCLAW_VOICE_CALL_ENABLED"`
+	Provider string `json:"provider,omitempty"` // "twilio" (F1); other operators are adapters
+	// AuthToken is the operator webhook signing secret (Twilio auth token).
+	// It also signs the ephemeral WebSocket stream tokens. Required.
+	AuthToken string `json:"auth_token,omitempty" env:"ODOOCLAW_VOICE_CALL_AUTH_TOKEN"`
+	// PublicBaseURL is the public origin of this gateway (e.g.
+	// https://bot.example.com). Used to build the signature base URL and the
+	// wss:// stream URL returned in TwiML. When empty, derived from the
+	// request (X-Forwarded-Proto + Host).
+	PublicBaseURL string `json:"public_base_url,omitempty"`
+
+	// AgentID pins the agent that answers calls; its session keys become
+	// "agent:<AgentID>:voice:<callID>" (one session per call). When empty the
+	// router builds a per-call peer session for the default agent.
+	AgentID string `json:"agent_id,omitempty"`
+	// OdooUserID is the dedicated low-privilege Odoo user that voice tool
+	// calls run as (spec D4). Caller ID is UX and allowlist input only —
+	// never authentication.
+	OdooUserID string `json:"odoo_user_id,omitempty"`
+
+	// AllowList holds caller numbers (E.164-ish). EMPTY DENIES EVERYONE.
+	AllowList []string `json:"allow_list,omitempty"`
+
+	Language string `json:"language,omitempty"` // default "es"
+
+	// Caller-facing prompts (Spanish by default; configurable per deployment).
+	Greeting         string `json:"greeting,omitempty"`
+	Farewell         string `json:"farewell,omitempty"`
+	HoldPrompt       string `json:"hold_prompt,omitempty"`
+	BusyPrompt       string `json:"busy_prompt,omitempty"`
+	NotAllowedPrompt string `json:"not_allowed_prompt,omitempty"`
+	DurationWarning  string `json:"duration_warning,omitempty"`
+	CostWarning      string `json:"cost_warning,omitempty"`
+	ToolLimitPrompt  string `json:"tool_limit_prompt,omitempty"`
+	VoiceErrorPrompt string `json:"voice_error_prompt,omitempty"`
+
+	// Voice selection (spec D3): Voices maps "<agent>:<lang>" or "<lang>" to
+	// a voice name; Voice is the channel default; the built-in fallback is
+	// "Alba" (phonon-40m, es).
+	Voice  string            `json:"voice,omitempty"`
+	Voices map[string]string `json:"voices,omitempty"`
+
+	// Per-call limits (spec D4).
+	MaxDurationSeconds     int     `json:"max_duration_seconds,omitempty"`      // default 600
+	MaxToolCalls           int     `json:"max_tool_calls,omitempty"`            // default 20
+	MaxConcurrentCalls     int     `json:"max_concurrent_calls,omitempty"`      // default 2
+	SilenceTimeoutSeconds  int     `json:"silence_timeout_seconds,omitempty"`   // default 15
+	HoldPromptAfterSeconds int     `json:"hold_prompt_after_seconds,omitempty"` // default 2
+	MaxCostUSD             float64 `json:"max_cost_usd,omitempty"`              // 0 = unlimited
+	// CostPerMinuteUSD feeds the per-call cost estimate (operator minutes;
+	// spec D3 Twilio inbound + media streams ≈ 0.0129).
+	CostPerMinuteUSD float64 `json:"cost_per_minute_usd,omitempty"` // default 0.0129
+
+	// Metrics (spec D2): /voice/metrics serves the p50/p95 report when
+	// MetricsToken is set; empty disables the route. MetricsKeep bounds the
+	// in-memory ring (default 100).
+	MetricsToken string `json:"metrics_token,omitempty"`
+	MetricsKeep  int    `json:"metrics_keep,omitempty"`
+
+	// VAD / end-of-turn tuning (spec D2: configurable parameters).
+	VadThreshold int `json:"vad_threshold,omitempty"`  // RMS on 16-bit scale; default 500
+	MinSpeechMS  int `json:"min_speech_ms,omitempty"`  // default 400
+	MinSilenceMS int `json:"min_silence_ms,omitempty"` // default 700
 }
 
 // STTConfig describes the speech-to-text endpoint. Provider is informational;
@@ -263,8 +338,8 @@ type OdooConfig struct {
 	// configured WebhookToken (local development only). Default false: an
 	// unconfigured token REJECTS every webhook request instead of silently
 	// accepting anyone.
-	WebhookAllowNoToken bool `json:"webhook_allow_no_token" env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_ALLOW_NO_TOKEN"`
-	ReasoningChannelID string              `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
+	WebhookAllowNoToken bool   `json:"webhook_allow_no_token" env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_ALLOW_NO_TOKEN"`
+	ReasoningChannelID  string `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
 	// MaxJobsPerUser caps how many cron jobs one Odoo user can own through the
 	// /odooclaw/cron/jobs API (NRA-6603 §3.2). Zero or negative falls back to
 	// cron.DefaultMaxJobsPerUser (50).
