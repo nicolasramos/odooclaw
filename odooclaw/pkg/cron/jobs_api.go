@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ const (
 	CodeNotFound       = "not_found"
 	CodeJobLimit       = "job_limit"
 	CodeInternal       = "internal"
+	CodeConflict       = "conflict"
 )
 
 // JobsAPI serves GET/POST /odooclaw/cron/jobs and PATCH/DELETE
@@ -80,9 +82,20 @@ func (a *JobsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID := strings.TrimPrefix(rest, "/")
-	if jobID == "" || strings.Contains(jobID, "/") {
+	parts := strings.Split(strings.TrimPrefix(rest, "/"), "/")
+	jobID := parts[0]
+	if jobID == "" || len(parts) > 2 || (len(parts) == 2 && parts[1] != "adopt") {
 		writeJobsError(w, http.StatusNotFound, CodeNotFound, "job not found")
+		return
+	}
+	if len(parts) == 2 {
+		// POST /odooclaw/cron/jobs/{jobID}/adopt: stamp the owner of a job
+		// created before ownership was recorded.
+		if r.Method != http.MethodPost {
+			writeJobsError(w, http.StatusMethodNotAllowed, CodeInvalidRequest, "method not allowed")
+			return
+		}
+		a.handleAdopt(w, r, jobID)
 		return
 	}
 	switch r.Method {
@@ -107,14 +120,21 @@ func (a *JobsAPI) authorize(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// handleList serves GET /odooclaw/cron/jobs?user_id=<int> (§3.1).
+// handleList serves GET /odooclaw/cron/jobs?user_id=<int> (§3.1). With
+// scope=all it answers every job, owned or not, so Odoo can adopt the ones
+// born before ownership was stamped.
 func (a *JobsAPI) handleList(w http.ResponseWriter, r *http.Request) {
-	userID, ok := userIDFromQuery(r)
-	if !ok {
-		writeJobsError(w, http.StatusBadRequest, CodeInvalidRequest, "user_id is required and must be an integer")
-		return
+	var jobs []CronJob
+	if r.URL.Query().Get("scope") == "all" {
+		jobs = a.crons.ListAllJobs()
+	} else {
+		userID, ok := userIDFromQuery(r)
+		if !ok {
+			writeJobsError(w, http.StatusBadRequest, CodeInvalidRequest, "user_id is required and must be an integer")
+			return
+		}
+		jobs = a.crons.ListJobsByUser(strconv.Itoa(userID))
 	}
-	jobs := a.crons.ListJobsByUser(strconv.Itoa(userID))
 	out := make([]jobJSON, 0, len(jobs))
 	for i := range jobs {
 		out = append(out, toJobJSON(&jobs[i]))
@@ -189,7 +209,7 @@ func (a *JobsAPI) handleCreate(w http.ResponseWriter, r *http.Request) {
 // enabled flag changes; a consumed one-shot is not resumed.
 func (a *JobsAPI) handlePatch(w http.ResponseWriter, r *http.Request, jobID string) {
 	var body struct {
-		UserID  *int `json:"user_id"`
+		UserID  *int  `json:"user_id"`
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJobsBody(w, r, &body); err != nil {
@@ -216,6 +236,33 @@ func (a *JobsAPI) handlePatch(w http.ResponseWriter, r *http.Request, jobID stri
 	}
 
 	job := a.crons.EnableJob(jobID, *body.Enabled)
+	if job == nil {
+		writeJobsError(w, http.StatusNotFound, CodeNotFound, "job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": toJobJSON(job)})
+}
+
+// handleAdopt serves POST /odooclaw/cron/jobs/{jobID}/adopt. It stamps the
+// owner of a job that has none (jobs created before ownership existed). A job
+// already owned by the same user answers 200 with the job; owned by somebody
+// else it answers 409: a task is never taken away from its owner.
+func (a *JobsAPI) handleAdopt(w http.ResponseWriter, r *http.Request, jobID string) {
+	var body struct {
+		UserID *int `json:"user_id"`
+	}
+	if err := decodeJobsBody(w, r, &body); err != nil {
+		return
+	}
+	if body.UserID == nil {
+		writeJobsError(w, http.StatusBadRequest, CodeInvalidRequest, "user_id is required")
+		return
+	}
+	job, conflict := a.crons.AdoptJob(jobID, strconv.Itoa(*body.UserID))
+	if conflict {
+		writeJobsError(w, http.StatusConflict, CodeConflict, "job already has an owner")
+		return
+	}
 	if job == nil {
 		writeJobsError(w, http.StatusNotFound, CodeNotFound, "job not found")
 		return
@@ -333,6 +380,9 @@ type jobJSON struct {
 	LastRunAt  *string      `json:"last_run_at"`
 	LastStatus string       `json:"last_status"`
 	SessionID  string       `json:"session_id"`
+	Owner      string       `json:"owner"`
+	Channel    string       `json:"channel,omitempty"`
+	To         string       `json:"to,omitempty"`
 }
 
 type scheduleJSON struct {
@@ -349,10 +399,10 @@ func toJobJSON(job *CronJob) jobJSON {
 		kind = "expr"
 	}
 	return jobJSON{
-		ID:         job.ID,
-		Name:       job.Name,
-		Message:    job.Payload.Message,
-		Enabled:    job.Enabled,
+		ID:      job.ID,
+		Name:    job.Name,
+		Message: job.Payload.Message,
+		Enabled: job.Enabled,
 		Schedule: scheduleJSON{
 			Kind:    kind,
 			AtMS:    job.Schedule.AtMS,
@@ -364,6 +414,9 @@ func toJobJSON(job *CronJob) jobJSON {
 		LastRunAt:  msToRFC3339(job.State.LastRunAtMS),
 		LastStatus: job.State.LastStatus,
 		SessionID:  job.Payload.SessionID,
+		Owner:      job.Payload.SessionUser,
+		Channel:    job.Payload.Channel,
+		To:         job.Payload.To,
 	}
 }
 
@@ -413,6 +466,48 @@ func (cs *CronService) ListJobsByUser(user string) []CronJob {
 		}
 	}
 	return out
+}
+
+// ListAllJobs returns every job in the store, owned or not. Read-side helper
+// for GET ?scope=all (ownership migration of legacy jobs).
+func (cs *CronService) ListAllJobs() []CronJob {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	out := make([]CronJob, len(cs.store.Jobs))
+	copy(out, cs.store.Jobs)
+	return out
+}
+
+// AdoptJob stamps owner as the SessionUser of a job that has none. It never
+// takes a job away from another owner: conflict is true when the job already
+// belongs to somebody else. job is nil when the id is unknown.
+func (cs *CronService) AdoptJob(jobID, owner string) (job *CronJob, conflict bool) {
+	if owner == "" {
+		return nil, false
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for i := range cs.store.Jobs {
+		j := &cs.store.Jobs[i]
+		if j.ID != jobID {
+			continue
+		}
+		if j.Payload.SessionUser == owner {
+			cp := *j
+			return &cp, false
+		}
+		if j.Payload.SessionUser != "" {
+			return nil, true
+		}
+		j.Payload.SessionUser = owner
+		j.UpdatedAtMS = time.Now().UnixMilli()
+		if err := cs.saveStoreUnsafe(); err != nil {
+			log.Printf("[cron] failed to save store after adopt: %v", err)
+		}
+		cp := *j
+		return &cp, false
+	}
+	return nil, false
 }
 
 // CountJobsByUser counts the jobs owned by the given SessionUser (§3.2 cap).
