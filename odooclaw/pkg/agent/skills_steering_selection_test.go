@@ -36,7 +36,7 @@ func TestSkillListIsPinnedWithAnEmptyStore(t *testing.T) {
 	}
 
 	picked := applyToolSelection(agent, defs,
-		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true)
+		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true, 0)
 	names := skillToolNames(picked)
 
 	if !names["skill_list"] {
@@ -56,7 +56,7 @@ func TestSkillViewIsPinnedWhenActiveSkillsExist(t *testing.T) {
 	}
 
 	picked := applyToolSelection(agent, defs,
-		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true)
+		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true, 0)
 	names := skillToolNames(picked)
 
 	if !names["skill_list"] || !names["skill_view"] {
@@ -76,7 +76,7 @@ func TestLearningIntentPinsSkillWrite(t *testing.T) {
 	}
 
 	picked := applyToolSelection(agent, defs,
-		[]providers.Message{{Role: "user", Content: "Aprende este procedimiento y guárdalo"}}, true)
+		[]providers.Message{{Role: "user", Content: "Aprende este procedimiento y guárdalo"}}, true, 0)
 	names := skillToolNames(picked)
 
 	if !names["skill_write"] {
@@ -97,7 +97,7 @@ func TestSteeringOffLeavesSelectionAlone(t *testing.T) {
 	}
 
 	picked := applyToolSelection(agent, defs,
-		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true)
+		[]providers.Message{{Role: "user", Content: "muéstrame las facturas pendientes"}}, true, 0)
 	names := skillToolNames(picked)
 
 	if names["skill_list"] || names["skill_view"] || names["skill_write"] {
@@ -119,7 +119,7 @@ func TestPinnedSkillToolsSurviveTheCap(t *testing.T) {
 	}
 
 	picked := applyToolSelection(agent, defs,
-		[]providers.Message{{Role: "user", Content: "aprende este procedimiento"}}, true)
+		[]providers.Message{{Role: "user", Content: "aprende este procedimiento"}}, true, 0)
 	names := skillToolNames(picked)
 
 	if !names["skill_write"] || !names["skill_list"] {

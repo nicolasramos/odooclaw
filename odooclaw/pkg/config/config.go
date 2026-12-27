@@ -71,6 +71,73 @@ type Config struct {
 type VoiceConfig struct {
 	STT STTConfig `json:"stt,omitempty"`
 	TTS TTSConfig `json:"tts,omitempty"`
+	// Web configures the browser voice-call channel (NRA-6794 F1): the user
+	// starts a call from the Odoo Discuss UI, audio flows over a WebSocket
+	// authenticated with a short-lived HMAC token issued by Odoo.
+	Web VoiceWebConfig `json:"web,omitempty"`
+}
+
+// VoiceWebConfig configures the web voice channel. It is fail-closed: the
+// channel does not mount unless Enabled, TokenSecret (>= 32 bytes, shared
+// with the Odoo addon) and PublicURL (the token audience) are all set, and
+// both speech endpoints are reachable.
+type VoiceWebConfig struct {
+	Enabled     bool   `json:"enabled"`
+	TokenSecret string `json:"token_secret,omitempty"` // shared with mail_bot_odooclaw, >= 32 bytes
+	PublicURL   string `json:"public_url,omitempty"`   // gateway base URL; the token audience (aud)
+
+	// Model overrides for voice turns (voice gets its own small budget).
+	Model       string  `json:"model,omitempty"`
+	MaxTokens   int     `json:"max_tokens,omitempty"` // default 256, hard cap 256
+	Temperature float64 `json:"temperature,omitempty"`
+	// VoiceInstruction is appended to the minimal system prompt for voice turns.
+	VoiceInstruction   string `json:"voice_instruction,omitempty"`
+	MaxTools           int    `json:"max_tools,omitempty"`             // default 8, hard cap 8
+	MaxToolIterations  int    `json:"max_tool_iterations,omitempty"`   // default 4
+	ToolResultMaxChars int    `json:"tool_result_max_chars,omitempty"` // default 1500
+
+	// Limits per call.
+	MaxConcurrentCalls     int     `json:"max_concurrent_calls,omitempty"`      // default 2
+	MaxCallsPerUser        int     `json:"max_calls_per_user,omitempty"`        // default 1
+	MaxDurationSeconds     int     `json:"max_duration_seconds,omitempty"`      // default 600; warn at 80%
+	MaxToolCalls           int     `json:"max_tool_calls,omitempty"`            // default 20 per call
+	MaxCostUSD             float64 `json:"max_cost_usd,omitempty"`              // 0 = disabled
+	CostUSDPer1KTokens     float64 `json:"cost_usd_per_1k_tokens,omitempty"`    // 0 = disabled
+	SilenceTimeoutSeconds  int     `json:"silence_timeout_seconds,omitempty"`   // default 30
+	HoldPromptAfterSeconds int     `json:"hold_prompt_after_seconds,omitempty"` // default 2
+
+	// Audio transport: browser captures PCM16 mono at CaptureRate (16 kHz,
+	// fixed by the protocol) and plays back PCM16 mono at SampleRate
+	// (default 24 kHz), both declared in the ready event.
+	CaptureRate int `json:"capture_rate,omitempty"` // input rate, default 16000
+	SampleRate  int `json:"sample_rate,omitempty"`  // output rate, default 24000
+
+	// Server-side energy VAD for end-of-turn detection.
+	VadThreshold int `json:"vad_threshold,omitempty"`  // RMS 0..32767, default 500
+	MinSpeechMS  int `json:"min_speech_ms,omitempty"`  // default 400
+	MinSilenceMS int `json:"min_silence_ms,omitempty"` // default 700
+
+	AuthTimeoutSeconds int `json:"auth_timeout_seconds,omitempty"` // default 5, window for the auth message
+
+	// Prompt overrides (Spanish defaults; configurable so deployments can
+	// rebrand or translate without code changes).
+	Greeting         string `json:"greeting,omitempty"`
+	HoldPrompt       string `json:"hold_prompt,omitempty"`
+	SilenceWarning   string `json:"silence_warning,omitempty"`
+	DurationWarning  string `json:"duration_warning,omitempty"`
+	CostWarning      string `json:"cost_warning,omitempty"`
+	ToolLimitWarning string `json:"tool_limit_warning,omitempty"`
+	ErrorPrompt      string `json:"error_prompt,omitempty"`
+	Farewell         string `json:"farewell,omitempty"`
+
+	// Metrics endpoint (GET /voice/metrics), gated by MetricsToken.
+	MetricsToken string `json:"metrics_token,omitempty"` // empty = endpoint disabled
+	MetricsKeep  int    `json:"metrics_keep,omitempty"`  // default 100 calls retained
+
+	// Language hint for STT/TTS (default "es").
+	Language string `json:"language,omitempty"`
+	// Voice name passed to the TTS endpoint (default the configured TTS voice).
+	Voice string `json:"voice,omitempty"`
 }
 
 // STTConfig describes the speech-to-text endpoint. Provider is informational;
@@ -263,8 +330,8 @@ type OdooConfig struct {
 	// configured WebhookToken (local development only). Default false: an
 	// unconfigured token REJECTS every webhook request instead of silently
 	// accepting anyone.
-	WebhookAllowNoToken bool `json:"webhook_allow_no_token" env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_ALLOW_NO_TOKEN"`
-	ReasoningChannelID string              `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
+	WebhookAllowNoToken bool   `json:"webhook_allow_no_token" env:"ODOOCLAW_CHANNELS_ODOO_WEBHOOK_ALLOW_NO_TOKEN"`
+	ReasoningChannelID  string `json:"reasoning_channel_id" env:"ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID"`
 	// MaxJobsPerUser caps how many cron jobs one Odoo user can own through the
 	// /odooclaw/cron/jobs API (NRA-6603 §3.2). Zero or negative falls back to
 	// cron.DefaultMaxJobsPerUser (50).

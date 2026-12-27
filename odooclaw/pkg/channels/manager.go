@@ -302,6 +302,12 @@ func (m *Manager) initChannels() error {
 		m.initChannel("odoo", "Odoo")
 	}
 
+	// Web voice calls (NRA-6794 F1): mounted only when explicitly enabled;
+	// the factory itself is fail-closed and refuses incomplete configuration.
+	if m.config.Voice.Web.Enabled {
+		m.initChannel("voice", "Voice Web")
+	}
+
 	logger.InfoCF("channels", "Channel initialization completed", map[string]any{
 		"enabled_channels": len(m.channels),
 	})

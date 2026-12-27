@@ -169,6 +169,15 @@ func (p *Provider) Chat(
 		}
 	}
 
+	// chat_template_kwargs passes through to vLLM/llama.cpp-style servers
+	// (NRA-6794: the voice channel disables thinking with
+	// {"enable_thinking": false} so the local model spends its budget on the
+	// answer, not on reasoning). Other providers ignore unknown top-level
+	// fields or reject them; only the voice turn sets this option.
+	if kwargs, ok := options["chat_template_kwargs"].(map[string]any); ok && len(kwargs) > 0 {
+		requestBody["chat_template_kwargs"] = kwargs
+	}
+
 	// Prompt caching: pass a stable cache key so OpenAI can bucket requests
 	// with the same key and reuse prefix KV cache across calls.
 	// The key is typically the agent ID — stable per agent, shared across requests.

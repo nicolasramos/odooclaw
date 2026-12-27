@@ -43,9 +43,19 @@ func touchSessionRegistry(agent *AgentInstance, opts processOptions) (sessionID,
 	}
 	document = session.ExtractDocument(opts.UserMessage)
 
+	// Per-turn overrides (NRA-6794 D5): voice calls file everything under
+	// "call:<id>" so one call is one registry record, whatever the user said.
 	subject := opts.SessionKey
 	if document != "" {
 		subject = document
+	}
+	if opts.Metadata != nil {
+		if d := strings.TrimSpace(opts.Metadata["session_document"]); d != "" {
+			document = d
+		}
+		if s := strings.TrimSpace(opts.Metadata["session_subject"]); s != "" {
+			subject = s
+		}
 	}
 	rec, err := agent.Registry.ResolveOrCreate(user, agent.Workspace, opts.Channel, document, subject)
 	if err != nil {
@@ -59,6 +69,7 @@ func touchSessionRegistry(agent *AgentInstance, opts processOptions) (sessionID,
 		Channel:     opts.Channel,
 		LastMessage: firstLine(opts.UserMessage),
 		Document:    document,
+		Subject:     subject,
 		SessionKey:  opts.SessionKey,
 	}); err != nil {
 		logger.WarnCF("agent", "session registry touch failed", map[string]any{

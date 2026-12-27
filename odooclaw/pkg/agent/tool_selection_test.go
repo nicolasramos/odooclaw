@@ -81,7 +81,7 @@ func TestApplyToolSelectionCapsAndKeepsCore(t *testing.T) {
 	}
 
 	messages := []providers.Message{{Role: "user", Content: "crea una factura para el cliente Acme"}}
-	picked := applyToolSelection(agent, defs, messages, true)
+	picked := applyToolSelection(agent, defs, messages, true, 0)
 
 	if len(picked) > agent.ToolSelectionMaxTools {
 		t.Fatalf("offered %d tools, want <= %d", len(picked), agent.ToolSelectionMaxTools)
@@ -165,7 +165,7 @@ func TestApplyToolSelectionUsesActiveAreas(t *testing.T) {
 		agentDef("odoo_create_sale_order", "Create a sale order"),
 		agentDef("odoo_create_invoice", "Create a customer invoice"),
 	}
-	picked := applyToolSelection(agent, defs, []providers.Message{{Role: "user", Content: "crea una factura"}}, true)
+	picked := applyToolSelection(agent, defs, []providers.Message{{Role: "user", Content: "crea una factura"}}, true, 0)
 	names := make(map[string]bool, len(picked))
 	for _, d := range picked {
 		names[d.Function.Name] = true

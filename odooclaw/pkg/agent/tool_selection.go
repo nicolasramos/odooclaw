@@ -42,14 +42,23 @@ func resolveToolSelection(cfg *config.Config) config.ToolsSelectionConfig {
 // applyToolSelection narrows the catalogue to this turn's short list and logs
 // the telemetry line. The full catalogue stays in the registry: a tool left
 // out of the list can still be called by name, and find_tools searches it.
-func applyToolSelection(agent *AgentInstance, defs []providers.ToolDefinition, messages []providers.Message, logTurn bool) []providers.ToolDefinition {
+// voiceCap > 0 selects the voice-call profile (NRA-6794 D4): the offered tool
+// list is capped at the voice maximum and skill tools are never pinned — the
+// voice profile has no skills, and pinning them would waste the small budget.
+func applyToolSelection(agent *AgentInstance, defs []providers.ToolDefinition, messages []providers.Message, logTurn bool, voiceCap int) []providers.ToolDefinition {
 	all := selection.FromDefinitions(defs, toolAreaForName)
 	message := lastUserMessageText(messages)
 	always := append([]string(nil), agent.ToolSelectionAlways...)
-	always = append(always, skillToolsForTurn(agent, message)...)
+	if voiceCap <= 0 {
+		always = append(always, skillToolsForTurn(agent, message)...)
+	}
+	maxTools := agent.ToolSelectionMaxTools
+	if voiceCap > 0 && (maxTools <= 0 || voiceCap < maxTools) {
+		maxTools = voiceCap
+	}
 	cfg := selection.Config{
 		Mode:     agent.ToolSelectionMode,
-		MaxTools: agent.ToolSelectionMaxTools,
+		MaxTools: maxTools,
 		Always:   always,
 		Recent:   recentToolNames(messages, recentToolsWindow),
 		Areas:    agent.ToolSelectionAreas,

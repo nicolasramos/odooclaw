@@ -33,6 +33,10 @@ type OutboundMessage struct {
 	Channel string `json:"channel"`
 	ChatID  string `json:"chat_id"`
 	Content string `json:"content"`
+	// Metadata carries per-response stats for channels that need them
+	// (NRA-6794: tool_calls count and usage tokens let the voice channel
+	// enforce the per-call tool/cost limits). Optional; nil for chat traffic.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // MediaPart describes a single media attachment to send.

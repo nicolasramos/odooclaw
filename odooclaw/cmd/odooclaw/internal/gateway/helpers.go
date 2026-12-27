@@ -27,6 +27,7 @@ import (
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/qq"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/slack"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/telegram"
+	voicepkg "github.com/nicolasramos/odooclaw/pkg/channels/voice"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/wecom"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/whatsapp"
 	_ "github.com/nicolasramos/odooclaw/pkg/channels/whatsapp_native"
@@ -293,6 +294,19 @@ func gatewayCmd(debug bool) error {
 	// Inject channel manager and media store into agent loop
 	agentLoop.SetChannelManager(channelManager)
 	agentLoop.SetMediaStore(mediaStore)
+
+	// Voice web calls (NRA-6794): wire the session-summary sink so a finished
+	// call leaves a one-line summary in the session registry (A30). The
+	// channel never opens the SQLite registry itself (NRA-6602).
+	if cfg.Voice.Web.Enabled {
+		if ch, ok := channelManager.GetChannel("voice"); ok {
+			if setter, ok := ch.(interface {
+				SetCallSessionSink(func(voicepkg.CallSessionSummary))
+			}); ok {
+				setter.SetCallSessionSink(agentLoop.CallSessionSink())
+			}
+		}
+	}
 
 	enabledChannels := channelManager.GetEnabledChannels()
 	if len(enabledChannels) > 0 {

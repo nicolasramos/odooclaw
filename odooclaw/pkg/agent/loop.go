@@ -66,6 +66,12 @@ type processOptions struct {
 	EnableSummary   bool     // Whether to trigger summarization
 	SendResponse    bool     // Whether to send response via bus
 	NoHistory       bool     // If true, don't load session history (for heartbeat)
+
+	// voiceProfile is set for voice-call turns (NRA-6794); nil otherwise.
+	voiceProfile *voiceTurnProfile
+	// stats, when non-nil, accumulates this turn's tool-call and usage stats
+	// for the caller to publish back on the outbound message.
+	stats *turnStats
 }
 
 const defaultResponse = "I've completed processing but have no response to give. Increase `max_tool_iterations` in config.json."
@@ -410,7 +416,8 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 				// 	}
 				// }()
 
-				response, err := al.processMessage(ctx, msg)
+				var turnStatsAcc turnStats
+				response, err := al.processMessageInner(ctx, msg, &turnStatsAcc)
 				if err != nil {
 					response = fmt.Sprintf("Error processing message: %v", err)
 				}
@@ -431,9 +438,10 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 					if !alreadySent {
 						al.bus.PublishOutbound(ctx, bus.OutboundMessage{
-							Channel: msg.Channel,
-							ChatID:  msg.ChatID,
-							Content: response,
+							Channel:  msg.Channel,
+							ChatID:   msg.ChatID,
+							Content:  response,
+							Metadata: turnStatsAcc.outboundMetadata(),
 						})
 						logger.InfoCF("agent", "Published outbound response",
 							map[string]any{
@@ -658,6 +666,19 @@ func (al *AgentLoop) ProcessHeartbeat(
 }
 
 func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage) (string, error) {
+	return al.processMessageInner(ctx, msg, nil)
+}
+
+// processMessageWithStats is processMessage plus the per-turn stats the bus
+// worker attaches to the outbound response (NRA-6794: voice-call limits and
+// the cost estimate read tool_calls and usage tokens).
+func (al *AgentLoop) processMessageWithStats(ctx context.Context, msg bus.InboundMessage) (string, turnStats, error) {
+	var stats turnStats
+	resp, err := al.processMessageInner(ctx, msg, &stats)
+	return resp, stats, err
+}
+
+func (al *AgentLoop) processMessageInner(ctx context.Context, msg bus.InboundMessage, stats *turnStats) (string, error) {
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
@@ -725,6 +746,13 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		sessionKey = msg.SessionKey
 	}
 
+	// Voice calls (NRA-6794 D5): one session per call, keyed by the resolved
+	// agent — the channel cannot know the router's choice, so the key is
+	// synthesized here from the voice_call_id metadata.
+	if k := resolveVoiceSessionKey(msg.Channel, msg.Metadata, agent.ID); k != "" {
+		sessionKey = k
+	}
+
 	logger.InfoCF("agent", "Routed message",
 		map[string]any{
 			"agent_id":    agent.ID,
@@ -743,6 +771,8 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		DefaultResponse: defaultResponse,
 		EnableSummary:   true,
 		SendResponse:    false,
+		voiceProfile:    al.voiceProfileFor(msg.Channel),
+		stats:           stats,
 	})
 }
 
@@ -1084,6 +1114,10 @@ func (al *AgentLoop) runAgentLoop(
 		opts.Metadata,
 	)
 
+	// Voice turns (NRA-6794 D4) run with the minimal voice prompt, not the
+	// full chat context: the answer is heard, not read.
+	messages = applyVoiceSystemPrompt(messages, opts.voiceProfile)
+
 	// Resolve media:// refs to base64 data URLs (streaming)
 	maxMediaSize := al.cfg.Agents.Defaults.GetMaxMediaSize()
 	messages = resolveMediaRefs(messages, al.mediaStore, maxMediaSize)
@@ -1287,14 +1321,27 @@ func (al *AgentLoop) runLLMIteration(
 	// answer can be checked against actions the engine actually performed.
 	var outcomes []toolOutcome
 
-	for iteration < agent.MaxIterations {
+	// Voice-call profile (NRA-6794 D4): tighter iteration cap and tool cap
+	// for this turn only; the shared agent instance is never mutated.
+	voice := opts.voiceProfile
+	stats := opts.stats
+	maxIter := agent.MaxIterations
+	if voice != nil && voice.maxToolIterations > 0 && maxIter > voice.maxToolIterations {
+		maxIter = voice.maxToolIterations
+	}
+	voiceToolCap := 0
+	if voice != nil {
+		voiceToolCap = voice.maxTools
+	}
+
+	for iteration < maxIter {
 		iteration++
 
 		logger.DebugCF("agent", "LLM iteration",
 			map[string]any{
 				"agent_id":  agent.ID,
 				"iteration": iteration,
-				"max":       agent.MaxIterations,
+				"max":       maxIter,
 			})
 
 		// Build tool definitions
@@ -1314,7 +1361,7 @@ func (al *AgentLoop) runLLMIteration(
 			// One telemetry line per turn, not per iteration; the
 			// selection still runs each iteration so tools used mid-turn
 			// pick up the recency bonus.
-			providerToolDefs = applyToolSelection(agent, providerToolDefs, messages, iteration == 1)
+			providerToolDefs = applyToolSelection(agent, providerToolDefs, messages, iteration == 1, voiceToolCap)
 		} else {
 			// Tool retrieval: when the tool set exceeds the provider's limit,
 			// select only the top-K most relevant tools for the current user query.
@@ -1421,7 +1468,20 @@ func (al *AgentLoop) runLLMIteration(
 			if useTextInjection {
 				opts["prompt_tools_in_text"] = true
 			}
-			return agent.Provider.Chat(ctx, messages, providerToolDefs, agent.Model, opts)
+			model := agent.Model
+			if voice != nil {
+				// Voice wins over the local-model temperature override: the
+				// profile is the authority for voice turns (NRA-6794 D4).
+				opts["max_tokens"] = voice.maxTokens
+				opts["temperature"] = voice.temperature
+				if voice.disableThinking {
+					opts["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+				}
+				if voice.model != "" {
+					model = voice.model
+				}
+			}
+			return agent.Provider.Chat(ctx, messages, providerToolDefs, model, opts)
 		}
 
 		// Retry loop for context/token errors
@@ -1494,6 +1554,7 @@ func (al *AgentLoop) runLLMIteration(
 					newHistory, newSummary, "",
 					nil, opts.Channel, opts.ChatID, opts.SenderID, opts.Metadata,
 				)
+				messages = applyVoiceSystemPrompt(messages, voice)
 				continue
 			}
 			break
@@ -1507,6 +1568,17 @@ func (al *AgentLoop) runLLMIteration(
 					"error":     err.Error(),
 				})
 			return "", iteration, fmt.Errorf("LLM call failed after retries: %w", err)
+		}
+
+		// Accumulate the turn's cost for the channel limits (NRA-6794).
+		if stats != nil && response != nil {
+			if len(response.ToolCalls) > 0 {
+				stats.ToolCalls += len(response.ToolCalls)
+			}
+			if response.Usage != nil {
+				stats.PromptTokens += response.Usage.PromptTokens
+				stats.CompletionTokens += response.Usage.CompletionTokens
+			}
 		}
 
 		go al.handleReasoning(

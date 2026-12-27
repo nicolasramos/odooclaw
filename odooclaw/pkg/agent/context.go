@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -202,6 +203,34 @@ Conteo y búsqueda de registros:
 - ¿El usuario quiere los datos de UN partner CONCRETO (por nombre, email o CIF)? Entonces SÍ usa odoo_find_partner o odoo_get_partner_summary con el identificador proporcionado.
 - REGLA: odoo_find_partner SOLO cuando el usuario da un identificador concreto de partner (nombre, email, CIF). NUNCA lo uses con campos vacíos ni para contar clientes.
 - No inventes un número: responde basándote en el resultado real de la herramienta (longitud de la lista de ids o el campo count del resultado).`
+}
+
+// defaultVoiceInstruction mirrors the voice.web.voice_instruction default
+// (NRA-6794 D4): voice answers stay short and plain.
+const defaultVoiceInstruction = "Responde en 1 a 3 frases, en español, sin markdown ni listas."
+
+// buildVoiceSystemPrompt returns the system prompt for voice-call turns
+// (NRA-6794 D4): a minimal identity, the tool-calling contract and the voice
+// instruction. No skills, no AGENTS.md, no memory and no markdown/link
+// formatting — the answer is heard, not read. Kept under ~1500 tokens.
+func buildVoiceSystemPrompt(instruction string) string {
+	instr := strings.TrimSpace(instruction)
+	if instr == "" {
+		instr = defaultVoiceInstruction
+	}
+	return `Eres odooclaw, un asistente que gestiona Odoo ERP. Esta es una LLAMADA DE VOZ: lo que digas se escuchará, no se leerá.
+
+` + promptDateContextShort(time.Now()) + `
+
+` + instr + `
+
+Instrucciones:
+- Usa SIEMPRE una herramienta para realizar cualquier acción. No la describas ni la finjas.
+- Emite las tool calls con el formato <tool_call>{"name":"<herramienta>","arguments":"<JSON con los argumentos>"}</tool_call>.
+- Usa EXACTAMENTE el nombre de herramienta proporcionado. No inventes nombres.
+- No inventes campos ni datos: usa únicamente la información que el usuario te da o que ya existe en Odoo.
+- Si una operación es destructiva o requiere confirmación, pregunta primero antes de ejecutarla.
+- No uses markdown, listas, tablas ni enlaces: respuesta breve, en texto plano, en el idioma del usuario.`
 }
 
 func (cb *ContextBuilder) getIdentity() string {
@@ -922,8 +951,16 @@ func (cb *ContextBuilder) BuildMessages(
 	history = trimHistory(history, cb.maxHistoryMessages)
 	// Apply tool result masking first: tool outputs are the #1 cause of context
 	// overflow (60-80% of tokens). Mask before sliding window so token estimates
-	// reflect the actual payload size.
-	history = maskToolResults(history, cb.toolResultMaxChars)
+	// reflect the actual payload size. A per-turn override (voice calls ask
+	// for a tighter budget, NRA-6794 D4) travels in the message metadata so
+	// concurrent channels never fight over shared builder state.
+	toolResChars := cb.toolResultMaxChars
+	if v, ok := metadata["tool_result_max_chars"]; ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			toolResChars = n
+		}
+	}
+	history = maskToolResults(history, toolResChars)
 	history = slidingWindowByTokens(history, cb.contextWindowTokens)
 
 	// Single system message containing all context — compatible with all providers.
