@@ -18,6 +18,22 @@ import (
 	"github.com/nicolasramos/odooclaw/pkg/logger"
 )
 
+// wsWriteTimeout bounds every server write: a peer that stopped reading must
+// surface as a write error, never block the call goroutines or leak the call
+// slot (NRA-6813 B1).
+const wsWriteTimeout = 10 * time.Second
+
+// wsConn is the slice of *websocket.Conn that a Call uses. Keeping it an
+// interface lets the lifecycle tests substitute a stalled or fake peer.
+type wsConn interface {
+	ReadMessage() (messageType int, p []byte, err error)
+	WriteJSON(v any) error
+	WriteMessage(messageType int, data []byte) error
+	WriteControl(messageType int, data []byte, deadline time.Time) error
+	SetWriteDeadline(t time.Time) error
+	Close() error
+}
+
 // Call is one live web voice call: a WebSocket connection, the turn VAD and
 // the per-call limits. One call = one session in the registry (spec D5):
 // document "call:<id>", session key "agent:<agent>:voice:<id>" composed by
@@ -27,7 +43,9 @@ type Call struct {
 	callID string
 	userID string // Odoo res.users.id from the token sub claim
 
-	conn    *websocket.Conn
+	// conn is typed as the wsConn interface (not *websocket.Conn) so tests can
+	// substitute a stalled peer (NRA-6813 B1).
+	conn    wsConn
 	writeMu sync.Mutex
 
 	ctx    context.Context
@@ -131,6 +149,8 @@ func (c *Call) sendEvent(ev wsEvent) {
 	if c.conn == nil {
 		return
 	}
+	// Bound the write: a stalled peer must not block the call forever (B1).
+	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	_ = c.conn.WriteJSON(ev)
 }
 
@@ -435,6 +455,7 @@ func (c *Call) speak(ctx context.Context, text string, filler bool) error {
 				return nil
 			}
 			c.writeMu.Lock()
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			werr := c.conn.WriteMessage(websocket.BinaryMessage, encodePCM16LE(chunk))
 			c.writeMu.Unlock()
 			if werr != nil {
@@ -556,6 +577,12 @@ func (c *Call) closeCall(outcome string) {
 	c.muMu.Lock()
 	transcript := strings.Join(c.transcript, "\n")
 	lastAssistant := c.lastAssistant
+	// Snapshot the last line under the same lock: closeCall must never read
+	// c.transcript outside muMu while processTurn appends (NRA-6813 B2).
+	lastLine := ""
+	if len(c.transcript) > 0 {
+		lastLine = c.transcript[len(c.transcript)-1]
+	}
 	stages := c.turnStages
 	turnLatency := make([]float64, 0, len(stages))
 	for _, s := range stages {
@@ -579,8 +606,8 @@ func (c *Call) closeCall(outcome string) {
 	})
 
 	summary := lastAssistant
-	if summary == "" && len(c.transcript) > 0 {
-		summary = firstLineOf(c.transcript[len(c.transcript)-1])
+	if summary == "" && lastLine != "" {
+		summary = firstLineOf(lastLine)
 	}
 	c.ch.record(CallRecord{
 		CallID:     c.callID,
