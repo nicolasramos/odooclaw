@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,14 @@ func TestSimulatedCallEndToEnd(t *testing.T) {
 
 	conn := env.dialStream(t, body)
 
-	// 1. Greeting: the caller hears audio immediately (criterion A1, simulated).
+	// 1. Twilio-style start event first: media before `start` has no stream
+	//    id and the operator drops it, so the greeting waits for it.
+	env.sendEvent(t, conn, map[string]any{
+		"event": "start",
+		"start": map[string]any{"streamSid": "MS_e2e", "callSid": "CS_e2e"},
+	})
+
+	// 2. Greeting: the caller hears audio immediately after start (A1).
 	greeting := readAudio(t, conn, 5*time.Second)
 	pcm := ULawToPCM(greeting)
 	loud := false
@@ -68,12 +76,6 @@ func TestSimulatedCallEndToEnd(t *testing.T) {
 	if !loud {
 		t.Error("greeting audio is silent")
 	}
-
-	// 2. Twilio-style start event.
-	env.sendEvent(t, conn, map[string]any{
-		"event": "start",
-		"start": map[string]any{"streamSid": "MS_e2e", "callSid": "CS_e2e"},
-	})
 
 	// 3. One caller turn -> transcribed -> inbound on the bus with the
 	//    per-call session key and the dedicated Odoo user as sender.
@@ -165,9 +167,8 @@ func TestHoldPromptFiresOnSlowAgent(t *testing.T) {
 	})
 	_, body := env.postIncoming(t, "CS_hold", "+34600111222", "")
 	conn := env.dialStream(t, body)
-	readAudio(t, conn, 5*time.Second) // greeting
-
 	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_hold"}})
+	readAudio(t, conn, 5*time.Second) // greeting
 	inboundCh := make(chan bus.InboundMessage, 1)
 	go func() {
 		msg, _ := env.bus.ConsumeInbound(env.ctx)
@@ -210,6 +211,7 @@ func TestSTTFailureSpeaksErrorAndCloses(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_sttfail", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_sttfail"}})
 	readAudio(t, conn, 5*time.Second) // greeting
 
 	driveTurn(t, conn)
@@ -246,14 +248,13 @@ func TestVoiceFallbackOnUnknownVoice(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_voice", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_voice"}})
 
 	// Greeting still arrives (fallback to Alba).
 	greeting := readAudio(t, conn, 5*time.Second)
 	if len(greeting) == 0 {
 		t.Fatal("no greeting audio with fallback voice")
 	}
-
-	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_voice"}})
 	inbound := env.runOneTurn(t, conn)
 	if inbound.Content != "hola" {
 		t.Fatalf("Content = %q", inbound.Content)
@@ -280,8 +281,8 @@ func TestToolCallLimitHangsUp(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_tools", "+34600111222", "")
 	conn := env.dialStream(t, body)
-	readAudio(t, conn, 5*time.Second) // greeting
 	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_tools"}})
+	readAudio(t, conn, 5*time.Second) // greeting
 
 	inboundCh := make(chan bus.InboundMessage, 1)
 	go func() {
@@ -329,6 +330,7 @@ func TestDurationLimitWarnsAndHangsUp(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_dur", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_dur"}})
 
 	// Collect audio until the call closes: greeting + 80% warning + farewell.
 	mediaCount := 0
@@ -362,6 +364,7 @@ func TestSilenceTimeoutCloses(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_silence", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_silence"}})
 
 	mediaCount := 0
 	_ = conn.SetReadDeadline(time.Now().Add(6 * time.Second))
@@ -395,8 +398,8 @@ func TestCostLimitHangsUp(t *testing.T) {
 
 	_, body := env.postIncoming(t, "CS_cost", "+34600111222", "")
 	conn := env.dialStream(t, body)
-	readAudio(t, conn, 5*time.Second) // greeting
 	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_cost"}})
+	readAudio(t, conn, 5*time.Second) // greeting
 
 	inboundCh := make(chan bus.InboundMessage, 1)
 	go func() {
@@ -425,5 +428,48 @@ func TestCostLimitHangsUp(t *testing.T) {
 	}
 	if rec.EstCostUSD <= 0 {
 		t.Errorf("EstCostUSD = %v, want > 0", rec.EstCostUSD)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Silence timeout with a quiet line (regression): Twilio keeps sending a
+// 20 ms media frame on silence, so the timer must only re-arm on caller
+// voice, not on every frame.
+// ---------------------------------------------------------------------------
+
+func TestSilenceTimeoutClosesWithSilentMedia(t *testing.T) {
+	env := newTestEnv(t, func(cfg *config.VoiceCallConfig) {
+		cfg.SilenceTimeoutSeconds = 1
+	})
+
+	_, body := env.postIncoming(t, "CS_silence_media", "+34600111222", "")
+	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_silence_media"}})
+	readAudio(t, conn, 5*time.Second) // greeting
+
+	stop := make(chan struct{})
+	go func() {
+		payload := base64.StdEncoding.EncodeToString(PCMToULaw(make([]int16, 160)))
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := conn.WriteJSON(map[string]any{
+				"event":     "media",
+				"media":     map[string]any{"payload": payload},
+				"streamSid": "MS_silence_media",
+			}); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	defer close(stop)
+
+	rec := env.recorder.last(t, 5*time.Second)
+	if rec.Outcome != OutcomeSilenceTimeout {
+		t.Errorf("Outcome = %q, want silence_timeout while silent media frames keep arriving", rec.Outcome)
 	}
 }

@@ -639,6 +639,7 @@ func TestBusyWhenConcurrencyFull(t *testing.T) {
 	// First call: webhook + WebSocket (kept open).
 	_, body := env.postIncoming(t, "CS_one", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_one"}})
 	// Wait until the call is registered (greeting audio proves it is live).
 	readAudio(t, conn, 5*time.Second)
 
@@ -664,6 +665,7 @@ func TestBusyWhenCallerAlreadyActive(t *testing.T) {
 	env := newTestEnv(t, nil) // default concurrency 2, but 1 per caller
 	_, body := env.postIncoming(t, "CS_one", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_one"}})
 	readAudio(t, conn, 5*time.Second)
 
 	// Same caller, different call SID: rejected (one call per caller).
@@ -685,6 +687,7 @@ func TestChannelStopClosesActiveCall(t *testing.T) {
 	env := newTestEnv(t, nil)
 	_, body := env.postIncoming(t, "CS_stop", "+34600111222", "")
 	conn := env.dialStream(t, body)
+	env.sendEvent(t, conn, map[string]any{"event": "start", "start": map[string]any{"streamSid": "MS_one"}})
 	readAudio(t, conn, 5*time.Second)
 
 	if err := env.ch.Stop(context.Background()); err != nil {

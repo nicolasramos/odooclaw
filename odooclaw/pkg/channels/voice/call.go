@@ -95,6 +95,12 @@ func (c *Call) run() {
 	defer c.closeCall(OutcomeCompleted)
 
 	c.startTimers()
+	// Twilio Media Streams only exists after its `start` frame: media written
+	// before it carries an empty streamSid and the operator drops it. Record
+	// the stream id first, then greet the caller.
+	if !c.waitForStart() {
+		return
+	}
 	if err := c.speak(c.ch.cfg.Greeting); err != nil {
 		logger.WarnCF(ChannelName, "Greeting synthesis failed", map[string]any{
 			"call_id": c.id, "error": err.Error(),
@@ -128,13 +134,42 @@ func (c *Call) run() {
 	}
 }
 
+// waitForStart blocks until the operator's `start` frame arrives and records
+// its streamSid. Returns false when the connection ends or `stop` comes first.
+// Frames before `start` (media without a stream id) are ignored: the operator
+// discards media for an unknown stream.
+func (c *Call) waitForStart() bool {
+	for {
+		_, data, err := c.conn.ReadMessage()
+		if err != nil {
+			return false
+		}
+		var ev mediaEvent
+		if err := json.Unmarshal(data, &ev); err != nil {
+			logger.DebugCF(ChannelName, "Unparseable stream frame dropped", map[string]any{
+				"call_id": c.id, "error": err.Error(),
+			})
+			continue
+		}
+		switch ev.Event {
+		case "start":
+			c.stateMu.Lock()
+			c.streamSID = ev.Start.StreamSID
+			c.stateMu.Unlock()
+			return true
+		case "stop":
+			return false
+		}
+	}
+}
+
 // handleMedia buffers one caller frame and feeds the end-of-turn detector.
 func (c *Call) handleMedia(payload string) {
-	c.resetSilenceTimer()
-
 	if c.playing.Load() {
 		// Half-duplex (spec F1): caller audio while the agent speaks is
-		// discarded and the turn detector restarts. Barge-in is F2.
+		// discarded and the turn detector restarts. Barge-in is F2. Agent
+		// audio is activity, so the silence timeout is re-armed.
+		c.resetSilenceTimer()
 		c.detector.Reset()
 		return
 	}
@@ -144,6 +179,12 @@ func (c *Call) handleMedia(payload string) {
 		return
 	}
 	pcm := Resample(ULawToPCM(ulaw), callerSampleRate, agentSampleRate)
+	if frameRMS(pcm) >= c.detector.rmsThreshold {
+		// Only actual caller voice re-arms the silence timeout: on a quiet
+		// line the operator keeps sending 20 ms silence frames, so resetting
+		// on every media frame would never let the timeout fire.
+		c.resetSilenceTimer()
+	}
 
 	c.stateMu.Lock()
 	if len(c.turnBuf) < maxTurnSamples {

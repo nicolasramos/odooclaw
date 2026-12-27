@@ -170,9 +170,11 @@ the simulated client keeps every gateway-side behavior covered meanwhile.
   from the webhook-issued query param. Acceptable for F1 (the URL is only
   issued after signature + allowlist checks); bind both if the endpoint is
   ever exposed beyond Twilio.
-- Greeting is spoken on WebSocket connect; real Twilio sends `start` within
-  milliseconds, but media written before `start` may be dropped by the
-  operator. The simulated client reads it unconditionally.
+- The greeting waits for the operator's `start` frame: its `streamSid` is
+  required for media to be accepted, so frames before `start` are ignored.
+- On a quiet line the operator keeps sending 20 ms silence frames; the silence
+  timeout only re-arms on caller voice (or while the agent speaks), so a
+  caller who never talks is greeted, told goodbye and hung up.
 - Cost is an estimate from elapsed wall time × `cost_per_minute_usd`; the
   operator invoice remains the source of truth.
 - No recording/consent yet (F2, and recording law varies by jurisdiction).
