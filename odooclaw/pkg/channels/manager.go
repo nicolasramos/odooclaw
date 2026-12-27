@@ -302,12 +302,6 @@ func (m *Manager) initChannels() error {
 		m.initChannel("odoo", "Odoo")
 	}
 
-	// Voice calls (NRA-6794): gated by its own switch under voice.call —
-	// fail-closed allowlist enforced inside the channel.
-	if m.config.Voice.Call.Enabled {
-		m.initChannel("voice", "Voice Calls")
-	}
-
 	logger.InfoCF("channels", "Channel initialization completed", map[string]any{
 		"enabled_channels": len(m.channels),
 	})

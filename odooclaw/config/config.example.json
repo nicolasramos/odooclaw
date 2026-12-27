@@ -197,46 +197,6 @@
       "reasoning_channel_id": ""
     }
   },
-  "voice": {
-    "_comment": "Voice calls (NRA-6794 F1). STT/TTS are OpenAI-compatible endpoints; the call channel is fail-closed: an empty allow_list denies every caller.",
-    "stt": {
-      "provider": "",
-      "base_url": "http://127.0.0.1:8010/v1",
-      "model": "parakeet-tdt",
-      "language": "es"
-    },
-    "tts": {
-      "provider": "",
-      "base_url": "http://127.0.0.1:8011/v1",
-      "model": "phonon-40m",
-      "voice": "Alba",
-      "format": "wav"
-    },
-    "call": {
-      "enabled": false,
-      "provider": "twilio",
-      "auth_token": "${ODOOCLAW_VOICE_CALL_AUTH_TOKEN}",
-      "public_base_url": "https://bot.example.com",
-      "agent_id": "ocl",
-      "odoo_user_id": "42",
-      "allow_list": ["+34600111222"],
-      "language": "es",
-      "voice": "",
-      "voices": {},
-      "max_duration_seconds": 600,
-      "max_tool_calls": 20,
-      "max_concurrent_calls": 2,
-      "silence_timeout_seconds": 15,
-      "hold_prompt_after_seconds": 2,
-      "max_cost_usd": 0,
-      "cost_per_minute_usd": 0.0129,
-      "metrics_token": "",
-      "metrics_keep": 100,
-      "vad_threshold": 500,
-      "min_speech_ms": 400,
-      "min_silence_ms": 700
-    }
-  },
   "providers": {
     "_comment": "DEPRECATED: Use model_list instead. This will be removed in a future version",
     "anthropic": {
