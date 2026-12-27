@@ -197,6 +197,51 @@
       "reasoning_channel_id": ""
     }
   },
+  "voice": {
+    "_comment": "Voice (NRA-6794 F1). STT/TTS are OpenAI-compatible endpoints; voice.web is the browser call channel from the Odoo Discuss UI. Fail-closed: the channel does not mount without enabled=true, a token_secret of at least 32 bytes shared with mail_bot_odooclaw, and the public_url used as the token audience.",
+    "stt": {
+      "provider": "",
+      "base_url": "http://127.0.0.1:8010/v1",
+      "model": "parakeet-tdt",
+      "language": "es"
+    },
+    "tts": {
+      "provider": "",
+      "base_url": "http://127.0.0.1:8011/v1",
+      "model": "phonon-40m",
+      "voice": "Alba",
+      "format": "wav"
+    },
+    "web": {
+      "enabled": false,
+      "token_secret": "${ODOOCLAW_VOICE_WEB_TOKEN_SECRET}",
+      "public_url": "https://bot.example.com",
+      "model": "",
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "voice": "Alba",
+      "language": "es",
+      "capture_rate": 16000,
+      "sample_rate": 24000,
+      "max_tools": 8,
+      "max_tool_iterations": 4,
+      "tool_result_max_chars": 1500,
+      "max_concurrent_calls": 2,
+      "max_calls_per_user": 1,
+      "max_duration_seconds": 600,
+      "max_tool_calls": 20,
+      "max_cost_usd": 0,
+      "cost_usd_per_1k_tokens": 0,
+      "silence_timeout_seconds": 30,
+      "hold_prompt_after_seconds": 2,
+      "vad_threshold": 500,
+      "min_speech_ms": 400,
+      "min_silence_ms": 700,
+      "auth_timeout_seconds": 5,
+      "metrics_token": "",
+      "metrics_keep": 100
+    }
+  },
   "providers": {
     "_comment": "DEPRECATED: Use model_list instead. This will be removed in a future version",
     "anthropic": {

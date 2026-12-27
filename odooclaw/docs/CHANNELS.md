@@ -2,7 +2,7 @@
 
 OdooClaw talks Odoo out of the box. Every other channel is optional and off by
 default: the same gateway that answers Discuss can also answer Telegram,
-Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ, OneBot and MaixCam.
+Discord, Slack, WhatsApp, WeCom, Feishu, DingTalk, LINE, QQ, OneBot, MaixCam and the web Voice channel.
 This guide covers configuring them, testing them and the security switch that
 matters most (`allow_from`).
 
@@ -313,6 +313,16 @@ Credentials come from the QQ bot developer console.
 
 The gateway connects to the camera's HTTP API. This channel is for hardware
 demos; it has no authentication beyond `allow_from`.
+
+## Voice Calls (web, from the Odoo chat)
+
+Speech-to-speech calls started by the user from the Odoo Discuss chat window.
+Configured under `voice.web`, NOT under `channels` — and **fail-closed**: the
+channel does not mount unless `enabled`, a `token_secret` of at least 32 bytes
+shared with the `mail_bot_odooclaw` addon and `public_url` (the token
+audience) are all set. The browser authenticates each WebSocket with a
+short-lived HMAC token (first control message, never in the URL). Full
+reference: [VOICE_WEB.md](VOICE_WEB.md).
 
 ## One bot per channel, several channels per bot
 
