@@ -53,7 +53,7 @@ POST   /odooclaw/cron/jobs/<jobID>/adopt       stamp an owner on a pre-ownership
 ```
 
 `schedule.kind` is `at` (one-shot, `at_ms`), `every` (interval in milliseconds, `every_ms`) or `expr` (cron expression, optional `tz`).
-- Default creation cap: 50 jobs per user (`cron.max_jobs_per_user` when configured). Request bodies are capped at 64 KiB.
+- Default creation cap: 50 jobs per user. Request bodies are capped at 64 KiB.
 - Error bodies: `{"error": "<code>"}` with `invalid_request`, `unauthorized`, `not_found`, `job_limit`, `internal` or `conflict`.
 
 ## In Odoo
@@ -67,4 +67,4 @@ POST   /odooclaw/cron/jobs/<jobID>/adopt       stamp an owner on a pre-ownership
 - Isolation: a regular user sees and touches only their own tasks; administrators see their company's.
 - The screen is a mirror, so between synchronizations a task that already fired may still show its previous next run. Press **Synchronize** to refresh.
 
-Template tokens (`$today`, `$days`, `$threshold`, ...) are not involved here; those belong to tower alert domains. Routine messages are plain text sent to the agent.
+Routine messages are plain text sent to the agent; the template tokens (`$today`, `$days`, `$threshold`, ...) belong to the tower alert domains, not to cron jobs.
