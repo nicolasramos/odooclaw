@@ -24,6 +24,10 @@ OdooClaw is a specialized version of PicoClaw, tailored for integration with **O
 - [Doodba Minimal Stack Example](DOODBA_MINIMAL_STACK_EXAMPLE.md): Copy/paste-ready files for `prod.yaml`, env variables, minimal OdooClaw config, and Redis-backed baseline.
 - [SQLite Memory Backend](SQLITE_MEMORY.md): HOT + COLD memory architecture, runtime paths, retrieval behavior, and historical memory tools.
 - [Self-Improvement System](SELF_IMPROVEMENT.md): agent-managed skills with the Hermes logic (index in the prompt, on-demand body, versioning and rollback), backed by SQLite.
+- [Sessions](SESSIONS.md): the session registry (identity, continuity, compaction), the read-only sessions API and the Odoo Sessions screen.
+- [Routines](CRON_JOBS.md): scheduled agent jobs, the CLI and the `/odooclaw/cron/jobs` management API behind the Odoo Scheduled Tasks screen.
+- [Artifacts](ARTIFACTS.md): artifacts tied to the session that created them: type, role, state, proofs, retention and API.
+- [OdooClaw Tower](TOWER.md): the 3D tower in Discuss, its live state, configuration, alerts and shortcuts.
 - [Odoo Chat Memory QA Guide](ODOO_CHAT_MEMORY_QA.md): Manual end-to-end validation scenarios from Odoo Discuss (scope isolation, temporal facts, explainability, and Odoo source-of-truth checks).
 
 ### 3. Business Operations Guides

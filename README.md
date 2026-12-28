@@ -1,19 +1,19 @@
 <div align="center">
   <img src="odooclaw/assets/logo_openclaw.png" alt="OdooClaw" width="600">
 
-  <h1>OdooClaw 1.2: business verbs, self-improving skills, deterministic dev tools, resilient pipeline</h1>
+  <h1>OdooClaw 1.2.5: sessions, routines, artifacts and a 3D tower inside your Odoo</h1>
 
   <h3>100% Local AI for Odoo · LFM3 Family + Own Trained Models · No Subscriptions · Data Sovereignty</h3>
 
   <p>
-    <img src="https://img.shields.io/badge/release-v1.2.4-brightgreen" alt="Release v1.2.4">
+    <img src="https://img.shields.io/badge/release-v1.2.5-brightgreen" alt="Release v1.2.5">
     <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go">
-    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018%20%7C%2019-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
+    <img src="https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018%20%7C%2019%20%7C%2020-F68B20?style=flat&logo=odoo&logoColor=white" alt="Odoo">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
     <br>
     <a href="https://github.com/nicolasramos/odooclaw"><img src="https://img.shields.io/badge/GitHub-Repository-black?style=flat&logo=github&logoColor=white" alt="GitHub"></a>
     <a href="https://huggingface.co/nicolasramos"><img src="https://img.shields.io/badge/HuggingFace-Models-FFD21E?style=flat&logo=huggingface&logoColor=black" alt="HuggingFace Models"></a>
-    <a href="https://github.com/nicolasramos/odooclaw/releases/tag/v1.2.4"><img src="https://img.shields.io/badge/Release-Notes-blue?style=flat" alt="Release Notes"></a>
+    <a href="https://github.com/nicolasramos/odooclaw/releases/tag/v1.2.5"><img src="https://img.shields.io/badge/Release-Notes-blue?style=flat" alt="Release Notes"></a>
   </p>
 
 </div>
@@ -107,7 +107,7 @@ endpoint works.
 
 ### 🧪 Tested before release
 
-- **`go test ./...` green** (51 packages) · Odoo module CI green on branches 16.0/17.0/18.0/19.0 · cross-repo contract probe (`cmd/e2e-dispatch`) against a live Odoo 18 schema
+- **`go test ./...` green** (51 packages) · Odoo module CI green on branches 16.0/17.0/18.0/19.0/20.0 · cross-repo contract probe (`cmd/e2e-dispatch`) against a live Odoo 18 schema
 - CI gate on every branch/PR (GitHub Actions)
 - History clean: no secrets, no build artifacts, no junk
 
@@ -117,6 +117,10 @@ endpoint works.
 
 - 🪶 **Ultra-Lightweight**: Under 10MB of RAM footprint. It can run on the exact same server as Odoo without impacting performance!
 - 🤝 **Odoo Discuss Integration**: Talk to the AI directly from your Odoo chat.
+- 🗂️ **Sessions inside Odoo (v1.2.5)**: every conversation has an inspectable session registry (identity, continuity, compaction, transcript) exposed read-only in **Discuss > Sessions**, with a read-only API on the Odoo channel.
+- ⏰ **Routines inside Odoo (v1.2.5)**: scheduled tasks owned by an Odoo user, with a management API at `/odooclaw/cron/jobs` and a native **Discuss > Scheduled Tasks** screen to create, pause, resume and delete them.
+- 📦 **Artifacts inside Odoo (v1.2.5)**: what the assistant produces (documents, changes, checks, proofs) is stored as an Odoo record tied to its session, with type, role, state and a proof ledger.
+- 🏢 **OdooClaw Tower (v1.2.5)**: a 3D office building embedded in Discuss, built from the client's own database, one office per domain or installed app, with live counters, pending lights and chat with the bot from the room. See [TOWER.md](odooclaw/docs/TOWER.md).
 - 🔐 **Native Permission Inheritance**: Secure by default. The AI dynamically assumes Odoo user permissions, preventing any bypass of native Security Rights or Record Rules.
 - 🧠 **Intelligent ORM Bridge**: High-precision tool execution. The `odoo-mcp` bridge provides modular tools with strict validation, denylist/allowlist controls, and safer mappings for real Odoo ORM operations.
 - 🧠 **Dual-Layer Memory (HOT + COLD)**: Keeps current prompt memory behavior while adding scoped historical memory, temporal facts, timeline recall, retrieval explainability, and optional historical markdown import.
@@ -221,21 +225,28 @@ See [Voice Features Documentation](odooclaw/docs/VOICE_FEATURES.md) for detailed
 
 ---
 
-## 📦 Odoo Modules (`mail_bot_odooclaw` + `account_dynamic_rules`)
+## 📦 Odoo Modules (`mail_bot_odooclaw`, `odooclaw_tower`, `odooclaw_mcp`, `odooclaw_evolution`, `account_dynamic_rules`)
 
 Both modules live in the dedicated repository: [`github.com/nicolasramos/odoo-addons`](https://github.com/nicolasramos/odoo-addons)  
-Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0), [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0), [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0), [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0).
+Each Odoo version lives on its own branch: [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0), [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0), [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0), [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0), [`20.0`](https://github.com/nicolasramos/odoo-addons/tree/20.0).
 
 ### `mail_bot_odooclaw` — OdooClaw chat integration
 
 | Version | Repository path | Channel Model |
 |---------|-----------------|---------------|
+| **Odoo 20** | `odoo-addons` branch [`20.0`](https://github.com/nicolasramos/odoo-addons/tree/20.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
 | **Odoo 19** | `odoo-addons` branch [`19.0`](https://github.com/nicolasramos/odoo-addons/tree/19.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
 | **Odoo 18** | `odoo-addons` branch [`18.0`](https://github.com/nicolasramos/odoo-addons/tree/18.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `discuss.channel` |
 | **Odoo 17** | `odoo-addons` branch [`17.0`](https://github.com/nicolasramos/odoo-addons/tree/17.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
 | **Odoo 16** | `odoo-addons` branch [`16.0`](https://github.com/nicolasramos/odoo-addons/tree/16.0/mail_bot_odooclaw) → `mail_bot_odooclaw/` | `mail.channel` |
 
-> **Note**: Odoo 18 renamed `mail.channel` to `discuss.channel` and changed the member relationship structure; Odoo 19 keeps `discuss.channel`. Each version's module handles these differences automatically.
+> **Note**: Odoo 18 renamed `mail.channel` to `discuss.channel` and changed the member relationship structure; Odoo 19 and 20 keep `discuss.channel`. Each version's module handles these differences automatically.
+
+Inside Odoo, `mail_bot_odooclaw` adds four screens under **Discuss**: **Sessions** (read-only session mirror), **Scheduled Tasks** (routines mirror), **Artifacts** and **La Torre** (with `odooclaw_tower`).
+
+### `odooclaw_tower` - the 3D tower in Discuss (v1.2.5)
+
+The building from the release: one office per domain and per installed app, live counters from the database, pending lights and rings, HUD filters, chat with the bot from the room, and configurable alerts and «Ir a ...» shortcuts per room in Settings. Available on branches 16.0, 17.0, 18.0, 19.0 and 20.0. Read [`odooclaw_tower/README.md`](https://github.com/nicolasramos/odoo-addons/blob/18.0/odooclaw_tower/README.md).
 
 ### `account_dynamic_rules` — dynamic billing rules (Next Generation)
 
@@ -248,7 +259,7 @@ The billing module that powers the **Next Generation OCR flow** (Odoo 16.0/17.0/
 
 ### `odooclaw_evolution` + `odooclaw_mcp`
 
-The gateway's dev tools (`dev_view`, `dev_report`, `dev_automation`, `dev_acl`, `dev_import`) apply generated modules through **`odooclaw_evolution`**, which keeps an apply/rollback ledger. **`odooclaw_mcp`** is the Odoo-side MCP support module (a dependency of `mail_bot_odooclaw` from 19.0 on). Both ship in `odoo-addons` on branches 16.0/17.0/18.0/19.0.
+The gateway's dev tools (`dev_view`, `dev_report`, `dev_automation`, `dev_acl`, `dev_import`) apply generated modules through **`odooclaw_evolution`**, which keeps an apply/rollback ledger. **`odooclaw_mcp`** is the Odoo-side MCP support module (a dependency of `mail_bot_odooclaw` from 19.0 on). Both ship in `odoo-addons` on branches 16.0/17.0/18.0/19.0/20.0.
 
 ### Proactive assistance (`mail_bot_odooclaw_*`)
 
@@ -911,6 +922,10 @@ Guides for running and extending OdooClaw locally:
 - **[Command Reference](odooclaw/docs/COMMANDS.md)** — every subcommand and flag: gateway, agent, cron, knowledge, skills, session, auth, onboard, migrate.
 - **[Operations](odooclaw/docs/OPERATIONS.md)** — start, stop, systemd, Docker, health endpoints, safe update and backup.
 - **[Memory System](odooclaw/docs/MEMORY.md)** — layered memory: HOT/COLD (SQLite), structured session memory (NRA-511), long-term profile, memory tools.
+- **[Sessions](odooclaw/docs/SESSIONS.md)**: session registry, identity and compaction, read-only sessions API and the Odoo Sessions screen.
+- **[Routines](odooclaw/docs/CRON_JOBS.md)**: scheduled tasks, the CLI, the `/odooclaw/cron/jobs` management API and the Odoo Scheduled Tasks screen.
+- **[Artifacts](odooclaw/docs/ARTIFACTS.md)**: artifact types, roles, lifecycle, proofs, retention and API.
+- **[OdooClaw Tower](odooclaw/docs/TOWER.md)**: the 3D tower in Discuss: rooms, HUD, chat, alerts and shortcuts.
 - **[Knowledge Base & Tool Retrieval](odooclaw/docs/KNOWLEDGE_RETRIEVAL.md)** — KB + retrieval engine (NRA-515): top-3-5 compact tool schemas, synonym rewriter, Odoo domain knowledge.
 - **[Models](odooclaw/docs/MODELS.md)**: canonical models, LFM3 recommendation, how to change/swap models, HF publishing convention (GGUF + MLX + Ollama), acceleration.
 - **[ToolGuard](odooclaw/docs/toolguard.md)** — tool-call validation wrapper: schema checks + destructive-operation gating.
@@ -919,7 +934,7 @@ Guides for running and extending OdooClaw locally:
 - **[Self-Improving Skills](odooclaw/docs/SELF_IMPROVEMENT.md)**: skill_write/skill_patch/skill_rollback, versioned `skills.sqlite`, learned mirror, auto/propose modes.
 - **[LFM Tool Calling](odooclaw/docs/LFM_TOOL_CALLING.md)**: native tool-calling contract for LFM2.5 models and the JSON wrapper fallback.
 - **[Official Update Script](odooclaw/docs/ODOOCLAW_OFFICIAL_UPDATE.md)**: safe updater for repository-managed deployments.
-- **[Changelog](odooclaw/docs/CHANGELOG.md)**: release history up to v1.2.4 (Unreleased covers session-close skill promotion and `skill_archive`).
+- **[Changelog](odooclaw/docs/CHANGELOG.md)**: release history up to v1.2.5.
 
 ---
 

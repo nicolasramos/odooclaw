@@ -7,19 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.2.5] - 2026-12-26
 
 ### Added
 
-- Session close and skill promotion: `session_close` records what was agreed, the ids touched and the procedure followed, and proposes a learned skill in `proposed` status when that procedure is repeatable. An existing slug is patched instead of duplicated. Governed by `tools.skills.self_improvement.promote_on_session_close` (default true).
-- `skill_archive`: retires a learned skill without deleting anything — the row, every version and the `skills/learned` mirror stay, and the reason is stored with the skill.
-- `skill_restore`: brings an archived skill back and clears its archive stamp, to the status the current mode implies — `active` in auto mode, `proposed` in propose mode. It is the only way back from `skill_archive`; `skill_rollback` restores bodies, not the archive status.
+- **OCR invoice intake, end to end**:
+  - per-field confidence and a hard NIF validator (letter table fixed for rests 15-22);
+  - deterministic document type classifier (T5) and write-back of intake outcomes to the review queue;
+  - vendor bill creation gate with refusal paths and pinned criteria tests;
+  - draft expense from a ticket with category hint;
+  - contact proposal from a business card (dedupe + D4).
+- **Skills**: `skill_archive` retires a skill without deleting it; `skill_restore` brings it back (to `active` in auto mode, `proposed` in propose mode); `session_close` writes the close record and promotes a repeatable procedure to a `proposed` skill; an existing `proposed` or `archived` slug is patched, a live one is skipped. Governed by `tools.skills.self_improvement.promote_on_session_close`.
+- **Sessions**: inspectable session registry with identity, continuity and compaction; session owner fields; `/odooclaw/cron/jobs` management API; read-only sessions API on the Odoo channel.
+- **Dev**: composite module builder, third-party dependency map and session target version; `odoo_get_ar_ap_aging` now requires its fields up front.
+- **Artifacts**: artifacts tagged with their turn session and apply proofs recorded (the proof ties apply/rollback truth to the ledger).
+- **Odoo channel**: attachment ids structured into the media list.
+- **Installers**: non-interactive CLI contract and native Odoo installer, shellcheck harness; Apple Silicon routed to oMLX in `setup-local.sh`.
+- **Docs**: channels, command reference and operations guides; measured version matrix.
 
 ### Fixed
 
-- Session-close promotion no longer rewrites a live skill: when the dedupe slug already exists as `active`, the close skips it instead of patching its body into the prompt index without review. Only `proposed` and `archived` slugs are patched.
-- `skill_archive` no longer promises that `skill_rollback` can restore a retired skill: the message points at `skill_restore`.
-- `skill_restore` honours the skill mode: in `propose` mode it restores a retired skill as `proposed` instead of publishing it into the prompt index, matching the rule that a promotion never publishes. `Archive` and `Restore` now also bump `updated_at`.
+- Unauthenticated Odoo webhooks fail closed; token-less mode is an explicit opt-in.
+- Cron expressions are evaluated in the job's timezone when it names one.
+- Session listing shows every user and every workspace by default.
+- Claims guard exempts only state citations.
+- `dev_view` honours the requested view anchor and requires `currency_field`.
+- Onboarding regenerates the embedded skills tree from source; CI checks workspace divergence.
+- **Security (`ocr-invoice`)**: attachments are read with the sender's permissions instead of the service session.
+- **Skills**: archiving is reversible again and the dedupe no longer rewrites live skills; session-close promotion no longer patches a live skill; `skill_archive` points at `skill_restore`; `skill_restore` honours the skill mode.
 
 ## [1.2.4] - 2026-12-04
 
