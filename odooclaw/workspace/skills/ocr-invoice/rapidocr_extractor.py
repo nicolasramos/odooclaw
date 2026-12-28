@@ -510,7 +510,7 @@ def apply_business_rules(data: dict[str, Any], raw_text: str = "", company_vats:
 
 
 # ---------------------------------------------------------------------------
-# Bloque fiscal semantico (pipeline.py, capa 2): base y cuota por tipo
+# Bloque fiscal semantico (pipeline.py, capa 2) + validacion (capa 4)
 # ---------------------------------------------------------------------------
 def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
     """Sustituye las lineas posicionales por el bloque fiscal cuando existe.
@@ -519,6 +519,10 @@ def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
     importes; la capa 2 de pipeline.py lee 'Base: 22,41 - Tipo: 7,00 - IGIC:
     1,57' y devuelve una linea por tipo con su cuota. Solo actua si encuentra
     bloque fiscal (fiscal_found); si no, deja el resultado posicional.
+
+    Despues valida con la capa 4 (NIF, total contable, aritmetica) y deja
+    validation_ok/validation_issues y partner_vat: la creacion de factura
+    depende de ellas, no de una bandera ausente.
     """
     try:
         import pipeline  # modulo hermano en la misma carpeta de la skill
@@ -527,34 +531,61 @@ def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
     try:
         fiscal = pipeline.layer2_fiscal(all_text)
     except Exception:
+        fiscal = None
+
+    if fiscal and fiscal.get("fiscal_found"):
+        mapped = []
+        for line in fiscal.get("fiscal_lines") or []:
+            subtotal = float(line.get("price_subtotal") or 0)
+            if subtotal <= 0:
+                continue
+            mapped.append(
+                {
+                    "name": line.get("name") or "Base",
+                    "quantity": 1.0,
+                    "price_unit": subtotal,
+                    "price_subtotal": subtotal,
+                    "discount": 0.0,
+                    "tax_rate": float(line.get("tax_percentage") or 0),
+                }
+            )
+        if mapped:
+            data["invoice_line_ids"] = mapped
+            data["amount_untaxed"] = round(sum(x["price_subtotal"] for x in mapped), 2)
+        if fiscal.get("amount_tax") is not None:
+            data["amount_tax"] = float(fiscal["amount_tax"])
+        if not data.get("amount_total") and fiscal.get("amount_total"):
+            data["amount_total"] = float(fiscal["amount_total"])
+        if not data.get("ref") and fiscal.get("invoice_number"):
+            data["ref"] = fiscal["invoice_number"]
+        data["fiscal_found"] = True
+
+    # Capa 4: validadores duros (NIF, total, aritmetica) sobre lo leido.
+    fiscal_for_validation = dict(fiscal or {})
+    fiscal_for_validation.setdefault("fiscal_lines", data.get("invoice_line_ids") or [])
+    if fiscal_for_validation.get("amount_total") is None:
+        fiscal_for_validation["amount_total"] = data.get("amount_total") or None
+    if "amount_tax" not in fiscal_for_validation:
+        fiscal_for_validation["amount_tax"] = data.get("amount_tax")
+    fiscal_for_validation.setdefault("fiscal_found", bool(data.get("fiscal_found")))
+    fiscal_for_validation.setdefault("is_reverse_charge", bool(data.get("is_reverse_charge")))
+    header = {
+        "partner_name": data.get("partner_name", ""),
+        "vat": data.get("vat", ""),
+        "customer_vat": data.get("customer_vat", ""),
+        "ref": data.get("ref", ""),
+        "invoice_date": data.get("invoice_date", ""),
+        "currency": data.get("currency", "EUR"),
+    }
+    try:
+        ok, issues, _merged = pipeline.layer4_validate(header, fiscal_for_validation)
+    except Exception:
         return
-    if not fiscal or not fiscal.get("fiscal_found"):
-        return
-    mapped = []
-    for line in fiscal.get("fiscal_lines") or []:
-        subtotal = float(line.get("price_subtotal") or 0)
-        if subtotal <= 0:
-            continue
-        mapped.append(
-            {
-                "name": line.get("name") or "Base",
-                "quantity": 1.0,
-                "price_unit": subtotal,
-                "price_subtotal": subtotal,
-                "discount": 0.0,
-                "tax_rate": float(line.get("tax_percentage") or 0),
-            }
-        )
-    if mapped:
-        data["invoice_line_ids"] = mapped
-        data["amount_untaxed"] = round(sum(x["price_subtotal"] for x in mapped), 2)
-    if fiscal.get("amount_tax") is not None:
-        data["amount_tax"] = float(fiscal["amount_tax"])
-    if not data.get("amount_total") and fiscal.get("amount_total"):
-        data["amount_total"] = float(fiscal["amount_total"])
-    if not data.get("ref") and fiscal.get("invoice_number"):
-        data["ref"] = fiscal["invoice_number"]
-    data["fiscal_found"] = True
+    data["validation_ok"] = bool(ok)
+    data["validation_issues"] = list(issues)
+    data["_ok"] = bool(ok)
+    data["_issues"] = list(issues)
+    data["partner_vat"] = data.get("vat", "")
 
 
 # ---------------------------------------------------------------------------

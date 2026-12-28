@@ -89,6 +89,7 @@ def test_fiscal_block_replaces_heuristic_lines_and_amounts():
     data = {
         "partner_name": "Proveedor",
         "ref": "",
+        "vat": "B38951695",
         "amount_untaxed": 934.41,
         "amount_total": 23.98,
         "invoice_line_ids": [
@@ -102,20 +103,32 @@ def test_fiscal_block_replaces_heuristic_lines_and_amounts():
             }
         ],
     }
-    rx._apply_fiscal_block(data, "Base: 22,41 - Tipo: 7,00 - IGIC: 1,57\nTotal … 23,98\n")
+    rx._apply_fiscal_block(
+        data,
+        "C.I.F.: B38951695\nBase: 22,41 - Tipo: 7,00 - IGIC: 1,57\nTotal … 23,98\n",
+    )
     assert data["amount_untaxed"] == pytest.approx(22.41)
     assert data["amount_tax"] == pytest.approx(1.57)
     assert data["fiscal_found"] is True
+    assert data["partner_vat"] == "B38951695"
+    assert data["validation_ok"] is True
+    assert data["validation_issues"] == []
     assert len(data["invoice_line_ids"]) == 1
     line = data["invoice_line_ids"][0]
     assert line["price_subtotal"] == pytest.approx(22.41)
     assert line["tax_rate"] == pytest.approx(7.0)
 
 
-def test_fiscal_block_absent_leaves_data_untouched():
-    data = {"ref": "X-1", "amount_untaxed": 10.0, "amount_total": 10.0, "invoice_line_ids": []}
-    before = dict(data)
+def test_missing_fiscal_block_is_declared_for_review():
+    data = {
+        "partner_name": "Proveedor",
+        "ref": "X-1",
+        "vat": "B38951695",
+        "amount_untaxed": 10.0,
+        "amount_total": 10.0,
+        "invoice_line_ids": [],
+    }
     rx._apply_fiscal_block(data, "Texto sin bloque fiscal\n")
-    assert data["amount_untaxed"] == before["amount_untaxed"]
-    assert data["amount_total"] == before["amount_total"]
-    assert "fiscal_found" not in data
+    assert data.get("fiscal_found") is None
+    assert data["validation_ok"] is False
+    assert any("missing" in i for i in data["validation_issues"])
