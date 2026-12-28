@@ -159,6 +159,10 @@ Required:
 
 Optional:
 
+- `OCR_MODE` (default `auto`): `auto` tries the local CPU RapidOCR engine
+  (PP-OCRv6, `pip install rapidocr onnxruntime`) first, then an external
+  `OCR_API_BASE`, then the vision model; `rapidocr` forces the local engine;
+  `pipeline` runs the 4-layer pipeline
 - `OCR_API_BASE` (if an external `/v1/ocr/invoice` endpoint exists)
 - `OCR_TIMEOUT_SECONDS` (default: `240`)
 - `OCR_MAX_PAGES` (default: `4`)
@@ -207,7 +211,8 @@ Also works with OpenAI-compatible endpoints (OVH, Groq, vLLM, etc.) that expose 
 ## Implementation notes
 
 - For PDF files, it converts pages to images with `pdftoppm`.
-- If `OCR_API_BASE` is set, it tries that endpoint first.
+- In `auto` mode it tries the local CPU OCR engine (`rapidocr` + `onnxruntime`,
+  PP-OCRv6, ~2-3 s per page) first, then `OCR_API_BASE`, then the vision model.
 - During vendor bill creation:
   - looks up partner by VAT, then by name;
   - creates partner if missing;

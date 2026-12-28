@@ -421,7 +421,7 @@ def _parse_total(text):
     Uses negative lookbehind to NOT match 'Subtotal'."""
     num = r"[$\u20ac\u00a3]?\s*\d[\d.,\s]*\d|[$\u20ac\u00a3]?\s*\d"
     patterns = [
-        rf"(?<!sub)total\s*(?:a\s+pagar|factura|neto)?\s*[:=]?\s*({num})\s*(?:€|eur|usd)?",
+        rf"(?<!sub)total\s*(?:a\s+pagar|factura|neto)?\s*[\s.:…\-=]*({num})\s*(?:€|eur|usd)?",
         rf"importe\s+total\s*[:=]?\s*({num})",
         rf"amount\s*(?:due|total)?\s*[:=]?\s*({num})\s*(?:€|eur|usd)?",
     ]

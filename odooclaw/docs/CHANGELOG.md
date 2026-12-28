@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Local PP-OCRv6 invoice OCR wired into the installer** (`ocr-invoice`, `scripts/setup-local.sh`): the installer creates `~/.odooclaw/venv-ocr` with `rapidocr` + `onnxruntime` (Apache-2.0, CPU only), copies the skill into the workspace and registers the MCP server in the gateway config (`OCR_MODE=auto`). `rapidocr_extractor.py` accepts `rapidocr` >= 3 (`txts`/`scores`/`boxes`) and keeps the legacy `rapidocr_onnxruntime` path; the positional parser now reads `FACTURA:<number>` headers, day-first `FECHA` dates and totals with leader dots, and the deterministic fiscal block from `pipeline.layer2_fiscal` overrides the heuristic lines. The Docker image installs the same engine and copies `rapidocr_extractor.py` next to the MCP script.
+
 ## [1.2.5] - 2026-12-26
 
 ### Added

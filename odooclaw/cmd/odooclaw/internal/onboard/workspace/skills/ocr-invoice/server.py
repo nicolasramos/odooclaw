@@ -1759,7 +1759,7 @@ class OdooOCRSkill:
         except ImportError:
             return {
                 "isError": True,
-                "content": "rapidocr_extractor no disponible (pip install rapidocr-onnxruntime)",
+                "content": "rapidocr_extractor no disponible (pip install rapidocr onnxruntime)",
             }
         pdf_data = attachment.get("data")
         if not pdf_data:

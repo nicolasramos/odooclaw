@@ -67,7 +67,7 @@ def clean_number(num: Any) -> float:
 # ---------------------------------------------------------------------------
 # Fechas (heurística DD/MM/YYYY vs MM/DD/YYYY)
 # ---------------------------------------------------------------------------
-def norm_date(value: Any, default: str = "") -> str:
+def norm_date(value: Any, default: str = "", day_first: bool = False) -> str:
     if not value:
         return default
     s = str(value).strip()
@@ -81,6 +81,8 @@ def norm_date(value: Any, default: str = "") -> str:
             d, mo = int(a), int(b)
         elif int(b) > 12:
             mo, d = int(a), int(b)
+        elif day_first:
+            d, mo = int(a), int(b)  # etiqueta europea (fecha): día/mes
         else:
             mo, d = int(a), int(b)  # ambiguo: asumir mes/día (US)
         return f"{int(y):04d}-{mo:02d}-{d:02d}"
@@ -100,21 +102,61 @@ def norm_date(value: Any, default: str = "") -> str:
 # RapidOCR engine (lazy singleton)
 # ---------------------------------------------------------------------------
 _engine = None
+_engine_api = None  # "v3" (rapidocr >= 3, PP-OCRv6) | "legacy" (rapidocr_onnxruntime, PP-OCRv4)
 
 
 def _get_engine():
-    global _engine
-    if _engine is None:
+    global _engine, _engine_api
+    if _engine is not None:
+        return _engine
+    try:
+        # rapidocr >= 3.x trae PP-OCRv6 (Apache-2.0) y devuelve RapidOCROutput.
+        from rapidocr import RapidOCR
+
+        _engine = RapidOCR()
+        _engine_api = "v3"
+    except ImportError:
         try:
+            # Paquete legacy: PP-OCRv4 chino/inglés, devuelve (lista, tiempo).
             from rapidocr_onnxruntime import RapidOCR
 
             _engine = RapidOCR()
+            _engine_api = "legacy"
         except ImportError:
             raise RuntimeError(
-                "rapidocr-onnxruntime no está instalado. "
-                "Instala con: pip install rapidocr-onnxruntime"
+                "RapidOCR no está instalado. "
+                "Instala con: pip install rapidocr onnxruntime"
             )
     return _engine
+
+
+def _run_engine(engine, image_path):
+    """Ejecuta RapidOCR y normaliza la salida a [(box, texto, confianza)].
+
+    rapidocr >= 3.x devuelve un RapidOCROutput con txts/scores/boxes; el
+    paquete legacy rapidocr_onnxruntime devuelve (lista, tiempo).
+    """
+    if _engine_api == "v3":
+        out = engine(image_path)
+        txts = getattr(out, "txts", None)
+        if not txts:
+            return []
+        boxes = getattr(out, "boxes", None)
+        scores = getattr(out, "scores", None)
+        dets = []
+        for i, text in enumerate(txts):
+            box = boxes[i] if boxes is not None and i < len(boxes) else None
+            if box is not None:
+                box = [[float(p[0]), float(p[1])] for p in box]
+            else:
+                box = [[0.0, 0.0]] * 4
+            conf = 1.0
+            if scores is not None and i < len(scores):
+                conf = float(scores[i])
+            dets.append((box, text, conf))
+        return dets
+    result, _elapse = engine(image_path)
+    return result or []
 
 
 def _pdf_to_images(pdf_data: bytes, dpi: int = 170, max_pages: int = 4):
@@ -223,14 +265,14 @@ def parse_invoice(ocr_result, all_text: str) -> dict[str, Any]:
     for y, cells in rows:
         joined = " ".join(t for _, t in cells)
         compact = re.sub(r"\s+", "", joined).lower()
-        if re.search(r"(invoiceno\.?|invoicenumber|facturan[ºo]\.?|facturanumero)", compact):
+        if re.search(r"(invoiceno\.?|invoicenumber|facturan[ºo]\.?|facturanumero|factura\s*[:#])", compact):
             ref_row = (y, cells)
             break
     if ref_row:
         y0, cells = ref_row
         joined = " | ".join(t for _, t in cells)
         m = re.search(
-            r"\b(?:invoice\s*(?:no\.?|number)|factura\s*(?:nº|n\.?|numero|número)|no\.?|number|nº|n\.?)\s*[:#]?\s*([A-Z0-9/\-_]{3,30})",
+            r"\b(?:invoice\s*(?:no\.?|number)|factura\s*(?:nº|n\.?|numero|número)|factura\s*[:#]|no\.?|number|nº|n\.?)\s*[:#]?\s*([A-Z0-9/\-_]{3,30})",
             joined,
             re.IGNORECASE,
         )
@@ -270,15 +312,22 @@ def parse_invoice(ocr_result, all_text: str) -> dict[str, Any]:
                     if m:
                         break
             if m:
-                data["invoice_date"] = norm_date(m.group(1))
+                data["invoice_date"] = norm_date(m.group(1), day_first=kw in ("fecha", "data"))
                 break
 
     # --- Total: la fila con "total" más cercana al final (excluyendo subtotal) ---
-    total_candidates = [r for r in rows if re.search(r"\btotal\b", " ".join(t for _, t in r[1]), re.IGNORECASE) and "subtotal" not in " ".join(t for _, t in r[1]).lower()]
+    # Solo filas con importe: el pie legal suele decir "total" sin cifras.
+    total_candidates = [
+        r
+        for r in rows
+        if re.search(r"\btotal\b", " ".join(t for _, t in r[1]), re.IGNORECASE)
+        and "subtotal" not in " ".join(t for _, t in r[1]).lower()
+        and re.search(r"\d", " ".join(t for _, t in r[1]))
+    ]
     if total_candidates:
         _, cells = total_candidates[-1]
         joined = " ".join(t for _, t in cells)
-        nums = [clean_number(t) for t in joined.replace(",", " ").split() if re.search(r"\d", t)]
+        nums = [clean_number(t) for t in re.findall(r"\d[\d.,]*", joined)]
         nums = [n for n in nums if n > 0]
         if nums:
             # el total es el número más grande de la fila
@@ -461,6 +510,54 @@ def apply_business_rules(data: dict[str, Any], raw_text: str = "", company_vats:
 
 
 # ---------------------------------------------------------------------------
+# Bloque fiscal semantico (pipeline.py, capa 2): base y cuota por tipo
+# ---------------------------------------------------------------------------
+def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
+    """Sustituye las lineas posicionales por el bloque fiscal cuando existe.
+
+    El parser posicional depende de la maquetacion y suma filas que no son
+    importes; la capa 2 de pipeline.py lee 'Base: 22,41 - Tipo: 7,00 - IGIC:
+    1,57' y devuelve una linea por tipo con su cuota. Solo actua si encuentra
+    bloque fiscal (fiscal_found); si no, deja el resultado posicional.
+    """
+    try:
+        import pipeline  # modulo hermano en la misma carpeta de la skill
+    except ImportError:
+        return
+    try:
+        fiscal = pipeline.layer2_fiscal(all_text)
+    except Exception:
+        return
+    if not fiscal or not fiscal.get("fiscal_found"):
+        return
+    mapped = []
+    for line in fiscal.get("fiscal_lines") or []:
+        subtotal = float(line.get("price_subtotal") or 0)
+        if subtotal <= 0:
+            continue
+        mapped.append(
+            {
+                "name": line.get("name") or "Base",
+                "quantity": 1.0,
+                "price_unit": subtotal,
+                "price_subtotal": subtotal,
+                "discount": 0.0,
+                "tax_rate": float(line.get("tax_percentage") or 0),
+            }
+        )
+    if mapped:
+        data["invoice_line_ids"] = mapped
+        data["amount_untaxed"] = round(sum(x["price_subtotal"] for x in mapped), 2)
+    if fiscal.get("amount_tax") is not None:
+        data["amount_tax"] = float(fiscal["amount_tax"])
+    if not data.get("amount_total") and fiscal.get("amount_total"):
+        data["amount_total"] = float(fiscal["amount_total"])
+    if not data.get("ref") and fiscal.get("invoice_number"):
+        data["ref"] = fiscal["invoice_number"]
+    data["fiscal_found"] = True
+
+
+# ---------------------------------------------------------------------------
 # API principal
 # ---------------------------------------------------------------------------
 def extract_invoice_rapidocr(
@@ -493,13 +590,13 @@ def extract_invoice_rapidocr(
             with open(tmp_img, "wb") as f:
                 f.write(image_bytes)
             try:
-                result, _elapse = engine(tmp_img)
+                dets = _run_engine(engine, tmp_img)
             finally:
                 if os.path.exists(tmp_img):
                     os.unlink(tmp_img)
-            if result:
-                ocr_results.extend(result)
-                for box, text, conf in result:
+            if dets:
+                ocr_results.extend(dets)
+                for _box, text, _conf in dets:
                     all_text_parts.append(text)
         except Exception as exc:
             log(f"RapidOCR error en página: {exc}")
@@ -510,6 +607,7 @@ def extract_invoice_rapidocr(
 
     data = parse_invoice(ocr_results, all_text)
     data = apply_business_rules(data, raw_text=all_text, company_vats=company_vats)
+    _apply_fiscal_block(data, all_text)
 
     return {
         "success": True,

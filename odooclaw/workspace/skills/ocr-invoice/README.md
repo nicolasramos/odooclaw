@@ -88,6 +88,23 @@ result = run_pipeline("invoice.pdf", cfg)
 # Fields the document never stated are ABSENT from the result (not "" / null).
 ```
 
+## Local CPU OCR engine (PP-OCRv6)
+
+The skill's `OCR_MODE=auto` (default) reads scanned invoices with the local
+RapidOCR engine before touching any vision model:
+
+```bash
+pip install rapidocr onnxruntime   # PP-OCRv6 det/rec small, Apache-2.0, ~31 MB models
+```
+
+`scripts/setup-local.sh` does this inside `~/.odooclaw/venv-ocr` and registers
+the MCP server in the gateway config. Measured on two scanned Spanish invoices
+(170 dpi): `FACTURA`, `FECHA`, `C.I.F.`, `Base`, `IGIC` and `Total` read
+correctly in 2-3 s per page. The field parsing goes through the positional
+parser plus the deterministic fiscal block (`pipeline.layer2_fiscal`); when no
+fiscal block is found the positional result is kept. The legacy package
+`rapidocr_onnxruntime` (PP-OCRv4) still works if it is the only one installed.
+
 ## MCP integration (server.py)
 
 `OCR_MODE=pipeline` selects the 4-layer pipeline inside the OCR MCP server:

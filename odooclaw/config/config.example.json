@@ -358,7 +358,8 @@
             "OPENAI_API_KEY": "sk-your-vision-key",
             "OCR_TIMEOUT_SECONDS": "240",
             "OCR_MAX_PAGES": "4",
-            "OCR_IMAGE_DPI": "170"
+            "OCR_IMAGE_DPI": "170",
+            "OCR_MODE": "auto"
           }
         },
         "filesystem": {

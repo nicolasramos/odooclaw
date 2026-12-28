@@ -11,6 +11,7 @@
 #   curl -fsSL https://odooclaw.dev/install.sh | bash   # or ./scripts/setup-local.sh
 #   ./scripts/setup-local.sh --force      # re-download models
 #   ./scripts/setup-local.sh --skip-llama # only models + config
+#   ./scripts/setup-local.sh --skip-ocr   # skip the local OCR runtime
 #   ./scripts/setup-local.sh --dry-run    # show what would be done
 #
 set -euo pipefail
@@ -26,6 +27,21 @@ ODOOCLAW_HOME="${ODOOCLAW_HOME:-$HOME/.odooclaw}"
 MODELS_DIR="$ODOOCLAW_HOME/models"
 LLAMA_DIR="$ODOOCLAW_HOME/llama.cpp"
 CONFIG_DST="$ODOOCLAW_HOME/config.json"
+
+# Repo root (this script may also run through a pipe: no BASH_SOURCE then).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/.." ]; then
+  REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+else
+  REPO_ROOT="$PWD"
+fi
+
+# Local OCR runtime: isolated venv with rapidocr (PP-OCRv6) + onnxruntime.
+OCR_VENV="$ODOOCLAW_HOME/venv-ocr"
+OCR_PY="$OCR_VENV/bin/python3"
+OCR_SKILL_SRC="$REPO_ROOT/workspace/skills/ocr-invoice"
+OCR_SKILL_DST="$ODOOCLAW_HOME/workspace/skills/ocr-invoice"
+OCR_SERVER="$OCR_SKILL_DST/server.py"
 
 # Platform detection: Darwin arm64 -> MLX (oMLX), Linux -> llama.cpp
 OS="$(uname -s)"
@@ -55,12 +71,14 @@ VISION_PORT="${VISION_PORT:-8093}"  # vision / OCR
 
 FORCE=false
 SKIP_LLAMA=false
+SKIP_OCR=false
 DRY_RUN=false
 
 for arg in "$@"; do
   case "$arg" in
     --force) FORCE=true ;;
     --skip-llama) SKIP_LLAMA=true ;;
+    --skip-ocr) SKIP_OCR=true ;;
     --dry-run) DRY_RUN=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
@@ -87,13 +105,15 @@ if $DRY_RUN; then
     $SKIP_LLAMA || echo "  1. Check oMLX (MLX runtime, installed separately) -> omlx serve"
     echo "  2. Download $LLAMA_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-light-1.2b-ft-mlx"
     echo "  3. Download $VISION_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-vision-mlx"
-    echo "  4. Write gateway config -> $CONFIG_DST (port $LLAMA_PORT)"
+    $SKIP_OCR || echo "  4. Install local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
+    echo "  5. Write gateway config -> $CONFIG_DST (port $LLAMA_PORT)"
   else
     $SKIP_LLAMA || echo "  1. Build llama.cpp -> $LLAMA_DIR"
     echo "  2. Download $LLAMA_MODEL_REPO/$LLAMA_MODEL_FILE -> $MODELS_DIR"
     echo "  3. Download $VISION_MODEL_REPO/$VISION_MODEL_FILE -> $MODELS_DIR"
     echo "  4. Download $VISION_MODEL_REPO/$VISION_MMPROJ_FILE -> $MODELS_DIR"
-    echo "  5. Write gateway config -> $CONFIG_DST (ports $LLAMA_PORT / $VISION_PORT)"
+    $SKIP_OCR || echo "  5. Install local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
+    echo "  6. Write gateway config -> $CONFIG_DST (ports $LLAMA_PORT / $VISION_PORT)"
   fi
   exit 0
 fi
@@ -192,7 +212,50 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Gateway config (local endpoints, OpenAI-compatible)
+# 3. Local OCR runtime: rapidocr (PP-OCRv6, Apache-2.0) on CPU
+#    The ocr-invoice skill reads invoice scans locally before any vision model.
+# ---------------------------------------------------------------------------
+OCR_READY=false
+if $SKIP_OCR; then
+  log "Skipping local OCR runtime install (--skip-ocr)"
+elif ! command -v python3 >/dev/null 2>&1; then
+  warn "python3 not found — skipping the local OCR runtime (the skill will fall back to the vision model)"
+elif ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+  warn "python3 >= 3.10 is required for the local OCR runtime (found: $(python3 -V 2>&1)) — skipping"
+else
+  if [ -x "$OCR_PY" ] && "$OCR_PY" -c "import rapidocr, onnxruntime" >/dev/null 2>&1; then
+    if $FORCE; then
+      log "Reinstalling local OCR runtime (--force) -> $OCR_VENV"
+      "$OCR_PY" -m pip install --quiet --upgrade rapidocr onnxruntime || warn "pip upgrade failed — keeping the installed OCR runtime"
+    else
+      log "Local OCR runtime already installed ($OCR_VENV) — skipping"
+    fi
+  else
+    log "Installing local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
+    if [ ! -x "$OCR_PY" ]; then
+      python3 -m venv "$OCR_VENV" || die "python3 -m venv failed (install python3-venv / python3.10+)"
+    fi
+    "$OCR_PY" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
+    "$OCR_PY" -m pip install --quiet rapidocr onnxruntime || die "pip install rapidocr onnxruntime failed"
+  fi
+  if "$OCR_PY" -c "import rapidocr, onnxruntime" >/dev/null 2>&1; then
+    OCR_READY=true
+    log "Local OCR runtime ready: $OCR_PY"
+    # Ship the ocr-invoice skill next to the workspace so the MCP server can be registered.
+    if [ -d "$OCR_SKILL_SRC" ]; then
+      mkdir -p "$OCR_SKILL_DST"
+      cp -R "$OCR_SKILL_SRC/." "$OCR_SKILL_DST/"
+    elif [ ! -f "$OCR_SERVER" ]; then
+      warn "ocr-invoice skill not found at $OCR_SKILL_SRC — run 'odooclaw onboard', then re-run this script"
+      OCR_READY=false
+    fi
+  else
+    warn "Local OCR runtime verification failed — the skill will fall back to the vision model"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Gateway config (local endpoints, OpenAI-compatible)
 # ---------------------------------------------------------------------------
 if [ "$PLATFORM" = "apple" ]; then
   # One oMLX server serves both MLX models from the models directory.
@@ -203,6 +266,36 @@ else
   MODEL_ID="local/odooclaw-light-1.2b"
   VISION_ID="odooclaw-vision"
   VISION_BASE="http://127.0.0.1:$VISION_PORT/v1"
+fi
+# The ocr-invoice MCP server only goes into the config when its runtime and
+# skill files are in place; otherwise the tool would fail on startup.
+if $OCR_READY && [ -f "$OCR_SERVER" ]; then
+  OCR_MCP_BLOCK="$(cat <<JSON
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "ocr-invoice": {
+          "enabled": true,
+          "command": "$OCR_PY",
+          "args": ["$OCR_SERVER"],
+          "env": {
+            "PYTHONUNBUFFERED": "1",
+            "OCR_MODE": "auto",
+            "OCR_MAX_PAGES": "4",
+            "OCR_IMAGE_DPI": "170",
+            "VISION_API_BASE": "$VISION_BASE",
+            "VISION_MODEL": "$VISION_ID",
+            "OPENAI_API_KEY": "local"
+          }
+        }
+      }
+    }
+  },
+JSON
+)"
+else
+  OCR_MCP_BLOCK=""
 fi
 log "Writing gateway config -> $CONFIG_DST"
 cat > "$CONFIG_DST" <<EOF
@@ -227,6 +320,7 @@ cat > "$CONFIG_DST" <<EOF
       "api_base": "http://127.0.0.1:$LLAMA_PORT/v1"
     }
   ],
+$OCR_MCP_BLOCK
   "ocr": {
     "vision_base_url": "$VISION_BASE",
     "vision_model": "$VISION_ID",
@@ -237,7 +331,7 @@ cat > "$CONFIG_DST" <<EOF
 EOF
 
 # ---------------------------------------------------------------------------
-# 4. Run instructions
+# 5. Run instructions
 # ---------------------------------------------------------------------------
 if [ "$PLATFORM" = "apple" ]; then
   OMLX_CMD="${OMLX_BIN:-omlx}"
@@ -254,6 +348,9 @@ Start the servers with oMLX (both models, one OpenAI-compatible port):
   $OMLX_CMD serve --model-dir "$MODELS_DIR" --port $LLAMA_PORT
 
 Gateway config: $CONFIG_DST
+
+Local OCR (CPU, no GPU):
+  $([ "$OCR_READY" = "true" ] && echo "ready — $OCR_PY (rapidocr / PP-OCRv6)" || echo "not installed — invoices fall back to the vision model")
 EOF
 else
   cat <<EOF
@@ -278,5 +375,8 @@ Start the servers:
     --host 127.0.0.1 --port $VISION_PORT
 
 Gateway config: $CONFIG_DST
+
+Local OCR (CPU, no GPU):
+  $([ "$OCR_READY" = "true" ] && echo "ready — $OCR_PY (rapidocr / PP-OCRv6)" || echo "not installed — invoices fall back to the vision model")
 EOF
 fi
