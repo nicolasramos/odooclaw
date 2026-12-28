@@ -339,8 +339,21 @@
             "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
           }
         },
-        "edge-tts": {
+        "local-tts": {
           "enabled": true,
+          "command": "local-tts-mcp.py",
+          "args": [],
+          "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": "lucia",
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1"
+          }
+        },
+        "edge-tts": {
+          "enabled": false,
           "command": "edge-tts-mcp.py",
           "args": [],
           "env": {

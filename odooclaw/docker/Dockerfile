@@ -40,7 +40,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Python dependencies
 # openai-whisper: local STT (includes CLI and torch)
-# edge-tts: text-to-speech
+# edge-tts: text-to-speech (cloud, optional)
+# neutts: local text-to-speech (NeuTTS Mini 1, CPU only, no torch)
 # pandas/openpyxl: for excel processing
 RUN pip install --no-cache-dir \
     pandas \
@@ -49,7 +50,8 @@ RUN pip install --no-cache-dir \
     requests \
     edge-tts \
     aiohttp \
-    openai-whisper
+    openai-whisper \
+    neutts==2.0.1
 
 # Pre-download whisper model small (so it doesn't download on first use)
 RUN python3 -c "import whisper; whisper.load_model('small')" || echo "Model pre-download skipped"
@@ -69,6 +71,11 @@ ENV PYTHONPATH="/opt/odoo-mcp:${PYTHONPATH}"
 # Copy Edge TTS MCP server script
 COPY workspace/skills/edge-tts/server.py /usr/local/bin/edge-tts-mcp.py
 RUN chmod +x /usr/local/bin/edge-tts-mcp.py
+
+# Copy Local TTS MCP server script (NeuTTS Mini 1 on CPU; model files come
+# from the ./odooclaw/models volume mounted at /models)
+COPY workspace/skills/local-tts/server.py /usr/local/bin/local-tts-mcp.py
+RUN chmod +x /usr/local/bin/local-tts-mcp.py
 
 # Copy Whisper STT MCP server script
 COPY workspace/skills/whisper-stt/server.py /usr/local/bin/whisper-stt-mcp.py

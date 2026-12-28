@@ -7,7 +7,8 @@ OdooClaw supports **voice messages** in both directions through two new MCP skil
 | Feature | Skill | Description |
 |---------|-------|-------------|
 | **STT** (Speech-to-Text) | `whisper-stt` | Transcribes voice notes from Odoo |
-| **TTS** (Text-to-Speech) | `edge-tts` | Generates voice responses |
+| **TTS** (Text-to-Speech) | `local-tts` | Generates voice responses locally on CPU (NeuTTS Mini 1, no internet) |
+| **TTS, cloud** (optional) | `edge-tts` | Microsoft Edge voices; the installer leaves it disabled |
 
 ---
 
@@ -89,13 +90,40 @@ environment:
 
 ## Sending Voice Responses (TTS)
 
-### How It Works
+### Local TTS (default): NeuTTS Mini 1 on CPU
 
-1. User asks for voice output ("read this aloud", "voice response")
-2. LLM uses `edge-tts` skill to generate audio
+The installers (`install_doodba.sh`, `install_native.sh` follow-up) download the
+NeuTTS Mini 1 weights (~122 MB) into `odooclaw/models/neutts-mini-1`, mount
+them at `/models` in the gateway container and enable the `local-tts` MCP
+server with voice `lucia` (Spanish). Nothing leaves the server: no API key, no
+internet, no per-character cost.
+
+| Knob | Value |
+|------|-------|
+| MCP server | `local-tts` (`local-tts-mcp.py`) |
+| Tools | `tts-synthesize`, `tts-list-voices` |
+| Default voice | `lucia` (`TTS_DEFAULT_VOICE`); 22 built-in voices, 9 languages |
+| Model files | `/models/neutts-mini-1`: backbone + decoder GGUF (the voice encoder is only needed to clone a voice) |
+| Audio | WAV 24 kHz from the model, MP3 with ffmpeg, uploaded as `ir.attachment` + `discuss.voice.metadata` |
+| Long text | Split into <=300-character chunks automatically (the engine caps a call at 30 s of audio) |
+| Telemetry | Off: `NEUTTS_TELEMETRY=0`, `DO_NOT_TRACK=1`, `telemetry=False` |
+| Licence | NeuTTS Open License 1.1: commercial use free below 1,000,000 USD annual revenue |
+| Skip it | `install_doodba.sh --no-tts` keeps the cloud `edge-tts` enabled instead |
+| Weights mirror | https://huggingface.co/nicolasramos/odooclaw-tts-mini-1 (files verified against upstream SHA256SUMS) |
+
+How it works:
+
+1. User asks for voice output ("read this aloud", "voice response", "mándame un audio")
+2. LLM uses the `local-tts` skill (`tts-synthesize`)
 3. Audio is uploaded to Odoo as `ir.attachment`
 4. Voice metadata (`discuss.voice.metadata`) is created
 5. Bot responds with a playable voice note
+
+### Cloud TTS (optional): edge-tts
+
+`edge-tts` is still shipped and can be re-enabled in `config.json` by setting
+its `enabled` flag back to `true`. It needs internet access to Microsoft's
+service.
 
 ### Available Voices
 
