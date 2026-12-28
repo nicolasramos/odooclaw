@@ -29,7 +29,7 @@ PASS_COUNT=0
 FAIL_COUNT=0
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/odooclaw-installer-tests.XXXXXX")"
-# shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
+# shellcheck disable=SC2317,SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -rf "$TMP_ROOT"; }
 trap cleanup EXIT
 
@@ -479,13 +479,13 @@ test_local_tts_wiring() {
   printf 'backbone-bytes\n' > "$scratch/src/neutts-backbone-q8_0.gguf"
   sha="$(sha256_of "$scratch/src/neutts-backbone-q8_0.gguf")"
 
-  (
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
     set -u
-    export TTS_MODELS_BASE_URL="file://$scratch/src"
     # shellcheck source=/dev/null
-    source "$DOODBA_SCRIPT"
-    ensure_tts_model_file "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models"
-  ) >/dev/null 2>&1; rc=$?
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
   if [ "$rc" -eq 0 ] && cmp -s "$scratch/src/neutts-backbone-q8_0.gguf" "$scratch/models/neutts-backbone-q8_0.gguf"; then
     pass "local-tts: model file downloaded and sha256 verified"
   else
@@ -495,13 +495,13 @@ test_local_tts_wiring() {
   # A file already on disk with the right hash is not downloaded again: make
   # the source unreadable and the call must still succeed.
   mv "$scratch/src/neutts-backbone-q8_0.gguf" "$scratch/src/moved-away"
-  (
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
     set -u
-    export TTS_MODELS_BASE_URL="file://$scratch/src"
     # shellcheck source=/dev/null
-    source "$DOODBA_SCRIPT"
-    ensure_tts_model_file "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models"
-  ) >/dev/null 2>&1; rc=$?
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
   if [ "$rc" -eq 0 ] && [ ! -e "$scratch/models/neutts-backbone-q8_0.gguf.part" ]; then
     pass "local-tts: existing model with right hash is kept (no re-download)"
   else
@@ -510,13 +510,13 @@ test_local_tts_wiring() {
 
   # Wrong hash: the download is discarded and nothing is left behind.
   printf 'tampered\n' > "$scratch/src/neutts-backbone-q8_0.gguf"
-  (
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
     set -u
-    export TTS_MODELS_BASE_URL="file://$scratch/src"
     # shellcheck source=/dev/null
-    source "$DOODBA_SCRIPT"
-    ensure_tts_model_file "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models-bad"
-  ) >/dev/null 2>&1; rc=$?
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models-bad" >/dev/null 2>&1; rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$scratch/models-bad/neutts-backbone-q8_0.gguf" ] && [ ! -e "$scratch/models-bad/neutts-backbone-q8_0.gguf.part" ]; then
     pass "local-tts: checksum mismatch refuses the file and leaves nothing behind"
   else
@@ -591,6 +591,7 @@ JSON
       set -u
       # shellcheck source=/dev/null
       source "$DOODBA_SCRIPT"
+      # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
       TTS_READY=0
       patch_config_json_tts "$scratch/config.json"
     ) >/dev/null 2>&1
