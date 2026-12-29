@@ -31,9 +31,33 @@ Allow users to send a PDF/image invoice or receipt to the Odoo bot and create bu
 4. Skill creates `hr.expense` with mileage-friendly values (`quantity=distance_km`, `unit_amount=rate_per_km`) when available.
 5. Original file is attached back to the created expense (`ir.attachment`).
 
+## Local OCR engine
+
+With the local runtime installed (`scripts/setup-local.sh`), a scanned invoice
+is read on CPU by PP-OCRv6 (RapidOCR, Apache-2.0) before any vision model is
+called; the vision model stays as fallback. `OCR_MODE=auto` tries the PDF text
+layer first, then RapidOCR, then the vision endpoint.
+
+- `OCR_RAPIDOCR_TIER=tiny` by default (~6 MB, ~0.7 s/page, ~450 MB RSS);
+  `small` and `medium` are one env var away.
+- `OCR_MAX_PAGES=10` by default (request cap 20): an invoice is normally 1-3
+  pages and can reach 10.
+- A PDF holding independent invoices is split into one invoice per invoice
+  number found at the start of a page (continuation pages stay with their
+  invoice), and `ocr-create-vendor-bill` books one bill per invoice with the
+  same gates; a rejected invoice goes to review on its own.
+- Anything that does not close arithmetic or NIF control digit goes to declared
+  review; no 0.00 draft is written.
+
+See [OCR_LOCAL_ENGINE.md](OCR_LOCAL_ENGINE.md) for the measured results and the
+full list of variables (`OCR_MODE`, `OCR_RAPIDOCR_TIER`, `OCR_MAX_PAGES`,
+`OCR_IMAGE_DPI`, `OCR_TIMEOUT_SECONDS`).
+
 ## Why this implementation
 
 - Provider-agnostic: uses OpenAI-compatible endpoint (`VISION_API_BASE`).
+- A local, permissive engine (PP-OCRv6) reads the common case without network
+  or GPU; the vision model is the fallback, not the rule.
 - No hard dependency on local MLX, Ollama, or specific hardware.
 - Works with OpenAI, OVH, Groq, vLLM, and equivalent APIs.
 
@@ -50,7 +74,7 @@ Allow users to send a PDF/image invoice or receipt to the Odoo bot and create bu
 Optional:
 
 - `OCR_API_BASE` for external OCR gateway exposing `/v1/ocr/invoice`
-- `OCR_TIMEOUT_SECONDS`, `OCR_MAX_PAGES`, `OCR_IMAGE_DPI`
+- `OCR_MODE`, `OCR_RAPIDOCR_TIER`, `OCR_TIMEOUT_SECONDS`, `OCR_MAX_PAGES`, `OCR_IMAGE_DPI`
 
 ## Tools
 

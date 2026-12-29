@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pipeline.multi_invoice_issue` adds `document contains N invoices (a, b): split it before
   booking` (line-anchored labels only: a column heading or a per-row label in a summary is not
   counted, and a valid invoice is never turned into review).
+- **The installer survives a host without `python3-venv` and warms the OCR weights** (`scripts/setup-local.sh`): `python3 -m venv` can exit leaving a pip-less shell; the script now checks for pip, removes such a venv, prints `apt install python3-venv` and finishes the install with the vision model as fallback instead of aborting. After installing the OCR runtime it runs one inference on a drawn word so RapidOCR caches the PP-OCRv6 tier weights at install time and the first invoice needs no network. Verified from scratch on a clean Linux host (details in [OCR_LOCAL_ENGINE.md](OCR_LOCAL_ENGINE.md)).
 - **`whisper-stt` delegates reads with the module token** (`whisper-stt`): `/odooclaw/call_kw_as_user` requires the `X-OdooClaw-Token` header (module `security.authorize()`); the skill sent none, got a 401 and aborted before its direct-read fallback, so voice notes attached in Odoo chat were never transcribed. It now sends the secret from `ODOOCLAW_WEBHOOK_TOKEN`/`ODOOCLAW_REPLY_TOKEN` and treats a failed delegated read as a fallback trigger.
 
 ## [1.2.5] - 2026-12-26
