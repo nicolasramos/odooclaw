@@ -98,7 +98,14 @@ def test_synthesize_requires_text(server):
 
 def test_synthesize_uploads_and_reports_ids(server, monkeypatch):
     monkeypatch.setattr(server.tts, "synthesize", lambda text, voice=None, language=None: b"mp3-bytes")
-    monkeypatch.setattr(server.odoo, "upload_voice", lambda data, filename: (4321, 876))
+    seen = {}
+
+    def fake_upload(data, filename, model=None, res_id=None):
+        seen["model"] = model
+        seen["res_id"] = res_id
+        return 4321, 876
+
+    monkeypatch.setattr(server.odoo, "upload_voice", fake_upload)
 
     resp = server.handle_request(
         {
@@ -112,8 +119,64 @@ def test_synthesize_uploads_and_reports_ids(server, monkeypatch):
     assert resp["result"]["isError"] is False
     assert body["attachment_id"] == 4321
     assert body["voice_metadata_id"] == 876
-    assert body["odoo_message_post"]["voice_ids"] == [876]
+    # Upload-only: no thread, no message posted.
+    assert seen == {"model": None, "res_id": None}
+    assert "message_id" not in body
+    # Odoo 18 rejects voice_ids in message_post: the recipe must not carry it.
+    assert body["next_message_post"] == {"body": "🎤 Nota de voz", "attachment_ids": [4321]}
     assert body["filename"].startswith("voice_") and body["filename"].endswith(".mp3")
+
+
+def test_synthesize_with_thread_posts_the_voice_note(server, monkeypatch):
+    monkeypatch.setattr(server.tts, "synthesize", lambda text, voice=None, language=None: b"mp3-bytes")
+    seen = {}
+
+    def fake_upload(data, filename, model=None, res_id=None):
+        seen["upload"] = (model, res_id)
+        return 4321, 876
+
+    def fake_post(model, res_id, attachment_id, body=None):
+        seen["post"] = (model, res_id, attachment_id, body)
+        return 99
+
+    monkeypatch.setattr(server.odoo, "upload_voice", fake_upload)
+    monkeypatch.setattr(server.odoo, "post_voice_message", fake_post)
+
+    resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "tts-synthesize",
+                "arguments": {"text": "Hola.", "model": "discuss.channel", "res_id": 4},
+            },
+        }
+    )
+    body = json.loads(resp["result"]["content"][0]["text"])
+    assert resp["result"]["isError"] is False
+    assert seen["upload"] == ("discuss.channel", 4)
+    assert seen["post"] == ("discuss.channel", 4, 4321, None)
+    assert body["message_id"] == 99
+    assert body["posted_to"] == "discuss.channel,4"
+    assert "next_message_post" not in body
+
+
+def test_synthesize_rejects_a_non_integer_res_id(server, monkeypatch):
+    monkeypatch.setattr(server.tts, "synthesize", lambda text, voice=None, language=None: b"mp3-bytes")
+    resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "tts-synthesize",
+                "arguments": {"text": "Hola.", "model": "discuss.channel", "res_id": "cuatro"},
+            },
+        }
+    )
+    assert resp["result"]["isError"] is True
+    assert "res_id must be an integer" in resp["result"]["content"][0]["text"]
 
 
 def test_synthesize_reports_engine_errors_cleanly(server, monkeypatch):

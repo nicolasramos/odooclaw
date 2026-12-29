@@ -158,6 +158,29 @@ user asks for "voice response", "read this aloud", or any request for audio
 output. With the default install the tool is `tts-synthesize` (`local-tts`);
 with `edge-tts` enabled it is `edge-tts-synthesize`.
 
+### Voice note delivery
+
+The local TTS tool creates the `ir.attachment` with its `discuss.voice.metadata`
+and, when `model` and `res_id` are passed (`discuss.channel`, channel id),
+posts the message itself. `voice_ids` must NOT be sent to `message_post`: Odoo
+18 rejects it; the player comes from the metadata linked to the attachment.
+
+### Odoo side wiring (bot <-> gateway)
+
+The bot module and the gateway share two secrets. Both must match on each side
+or the conversation silently dies with 401/403:
+
+| Odoo system parameter (`ir.config_parameter`) | Gateway setting |
+|-----------------------------------------------|-----------------|
+| `odooclaw.webhook_url` (`http://odooclaw:18790/webhook/odoo`) | fixed path, no change |
+| `odooclaw.webhook_token` | `channels.odoo.webhook_token` / `ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN` |
+| `odooclaw.reply_token` | `ODOOCLAW_REPLY_TOKEN` in the gateway env |
+
+The gateway's HTTP server must listen on `0.0.0.0` (`gateway.host`, or
+`ODOOCLAW_GATEWAY_HOST=0.0.0.0`): with the default `127.0.0.1` the Odoo
+container gets "connection refused" on `/webhook/odoo`. `install_doodba.sh`
+1.3.1 writes `0.0.0.0` and repairs old configs on re-run.
+
 ---
 
 ## Changing the TTS engine
