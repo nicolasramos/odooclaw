@@ -179,6 +179,45 @@ def test_synthesize_rejects_a_non_integer_res_id(server, monkeypatch):
     assert "res_id must be an integer" in resp["result"]["content"][0]["text"]
 
 
+def test_post_voice_message_uses_the_bot_partner_as_author(server, monkeypatch):
+    calls = {}
+
+    def fake_call_kw(model, method, args, kwargs=None):
+        calls["model"] = model
+        calls["method"] = method
+        calls["args"] = args
+        calls["kwargs"] = kwargs
+        return 77
+
+    monkeypatch.setattr(server.odoo, "call_kw", fake_call_kw)
+    monkeypatch.setattr(server.odoo, "bot_partner_id", lambda: 7)
+
+    message_id = server.odoo.post_voice_message("discuss.channel", 4, 4321)
+    assert message_id == 77
+    assert calls["model"] == "discuss.channel"
+    assert calls["method"] == "message_post"
+    assert calls["args"] == [[4]]
+    assert calls["kwargs"]["attachment_ids"] == [4321]
+    assert calls["kwargs"]["author_id"] == 7
+    assert "voice_ids" not in calls["kwargs"]
+
+
+def test_bot_partner_id_resolves_xmlid_and_caches(server, monkeypatch):
+    calls = []
+
+    def fake_call_kw(model, method, args, kwargs=None):
+        calls.append((model, method))
+        if model == "ir.model.data":
+            return [{"res_id": 6, "model": "res.users"}]
+        return [{"partner_id": [7, "OdooClaw"]}]
+
+    monkeypatch.setattr(server.odoo, "call_kw", fake_call_kw)
+    server.odoo._bot_partner_id = None
+    assert server.odoo.bot_partner_id() == 7
+    assert server.odoo.bot_partner_id() == 7
+    assert len(calls) == 2  # resolved once, second call cached
+
+
 def test_synthesize_reports_engine_errors_cleanly(server, monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("missing model files")

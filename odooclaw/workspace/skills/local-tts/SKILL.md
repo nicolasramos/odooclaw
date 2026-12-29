@@ -95,7 +95,9 @@ After generating the audio:
    with `attachment_ids=[attachment_id]` and returns `message_id`
 
 **Posting the voice note:** pass the current chat to the tool, e.g.
-`tts-synthesize(text="...", model="discuss.channel", res_id=4)`.
+`tts-synthesize(text="...", model="discuss.channel", res_id=4)`. When the
+OdooClaw bot module is installed the note is posted as the OdooClaw user, so
+the bot does not answer its own note.
 
 ```python
 # What the tool does with model/res_id (and what you can do yourself):

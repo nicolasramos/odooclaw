@@ -196,6 +196,36 @@ class OdooClient:
         }
         return self._post(payload)
 
+    def bot_partner_id(self):
+        """Partner id of the OdooClaw bot user, if the bot module is installed.
+
+        Posting with author_id=bot partner makes the note come from OdooClaw
+        (not from the admin account the gateway logs in as) and keeps the bot
+        module from treating its own voice note as a new user message.
+        """
+        if getattr(self, "_bot_partner_id", None) is not None:
+            return self._bot_partner_id or None
+        self._bot_partner_id = 0
+        try:
+            data = self.call_kw(
+                "ir.model.data", "search_read",
+                [[["module", "=", "mail_bot_odooclaw"], ["name", "=", "odooclaw_bot"]]],
+                {"fields": ["res_id", "model"]},
+            )
+            if not data:
+                return None
+            if data[0].get("model") == "res.users":
+                users = self.call_kw(
+                    "res.users", "read", [[data[0]["res_id"]], ["partner_id"]]
+                )
+            else:
+                users = [{"partner_id": [data[0]["res_id"], ""]}]
+            if users and users[0].get("partner_id"):
+                self._bot_partner_id = users[0]["partner_id"][0]
+        except Exception as exc:  # noqa: BLE001 - optional enhancement
+            log(f"Could not resolve the OdooClaw bot partner: {exc}")
+        return self._bot_partner_id or None
+
     def post_voice_message(self, model, res_id, attachment_id, body=None):
         """Post the uploaded voice attachment to the thread as a message.
 
@@ -210,6 +240,9 @@ class OdooClient:
             "message_type": "comment",
             "subtype_xmlid": "mail.mt_comment",
         }
+        author_id = self.bot_partner_id()
+        if author_id:
+            kwargs["author_id"] = author_id
         return self.call_kw(model, "message_post", [[res_id]], kwargs)
 
 
