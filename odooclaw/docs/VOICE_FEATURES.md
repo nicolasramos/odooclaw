@@ -176,10 +176,25 @@ or the conversation silently dies with 401/403:
 | `odooclaw.webhook_token` | `channels.odoo.webhook_token` / `ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN` |
 | `odooclaw.reply_token` | `ODOOCLAW_REPLY_TOKEN` in the gateway env |
 
+`install_doodba.sh` (1.3.2 and later) provisions both secrets itself: it
+generates `ODOOCLAW_WEBHOOK_TOKEN` and `ODOOCLAW_REPLY_TOKEN` into
+`.docker/odoo.env` (and the webhook token into `config.json`), so the `odoo`
+and `odooclaw` services receive the same values and there is nothing to type in
+Odoo. Re-runs keep the existing values; a token already present in `config.json`
+or in the env file is respected.
+
+`mail_bot_odooclaw` reads `odooclaw.webhook_token` / `odooclaw.reply_token`
+from `ir.config_parameter` first and falls back to `ODOOCLAW_WEBHOOK_TOKEN` /
+`ODOOCLAW_REPLY_TOKEN` from the environment when the parameter is empty (an
+explicit system parameter still wins). That fallback is what makes a fresh
+install work out of the box, including delegated RPC (`/odooclaw/call_kw_as_user`)
+used by whisper-stt, ocr-invoice and odoo-mcp, which answers 401 when
+`reply_token` is nowhere to be found.
+
 The gateway's HTTP server must listen on `0.0.0.0` (`gateway.host`, or
 `ODOOCLAW_GATEWAY_HOST=0.0.0.0`): with the default `127.0.0.1` the Odoo
 container gets "connection refused" on `/webhook/odoo`. `install_doodba.sh`
-1.3.1 writes `0.0.0.0` and repairs old configs on re-run.
+1.3.1 and later writes `0.0.0.0` and repairs old configs on re-run.
 
 ---
 

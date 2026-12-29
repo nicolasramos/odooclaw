@@ -669,6 +669,120 @@ PY
   fi
 }
 
+
+test_odoo_token_provisioning() {
+  local scratch out webhook reply
+  scratch="$TMP_ROOT/odoo-tokens"
+  mkdir -p "$scratch/.docker" "$scratch/odooclaw/config"
+
+  # First run with no files: two fresh, different hex secrets.
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  webhook="${out%% *}"
+  reply="${out#* }"
+  if [ "${#webhook}" -eq 48 ] && [ "${#reply}" -eq 48 ] && [ "$webhook" != "$reply" ]; then
+    pass "tokens: installer generates two 48-char secrets for webhook and reply"
+  else
+    fail "tokens: installer generates two 48-char secrets for webhook and reply" "got ${#webhook}/${#reply}"
+  fi
+
+  # Re-run keeps the existing values written in .docker/odoo.env.
+  cat > "$scratch/.docker/odoo.env" <<EOF
+ODOOCLAW_WEBHOOK_TOKEN=$webhook
+ODOOCLAW_REPLY_TOKEN=$reply
+EOF
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  if [ "$out" = "$webhook $reply" ]; then
+    pass "tokens: re-run reuses the secrets already in .docker/odoo.env"
+  else
+    fail "tokens: re-run reuses the secrets already in .docker/odoo.env" "values changed"
+  fi
+
+  # Existing config.json webhook_token is adopted when the env has none.
+  rm -f "$scratch/.docker/odoo.env"
+  cat > "$scratch/odooclaw/config/config.json" <<'JSON'
+{"channels": {"odoo": {"enabled": true, "webhook_token": "existing-token"}}}
+JSON
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  webhook="${out%% *}"
+  if [ "$webhook" = "existing-token" ]; then
+    pass "tokens: webhook token already in config.json is kept"
+  else
+    fail "tokens: webhook token already in config.json is kept" "got $webhook"
+  fi
+
+  # The config patch fills channels.odoo.webhook_token when it is missing.
+  scratch="$TMP_ROOT/odoo-tokens-config"
+  mkdir -p "$scratch"
+  cat > "$scratch/config.json" <<'JSON'
+{"channels": {"odoo": {"enabled": true}}, "tools": {"mcp": {"servers": {}}}}
+JSON
+  if (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+    TTS_READY=0
+    # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+    CFG_ODOO_WEBHOOK_TOKEN="patched-token"
+    patch_config_json_tts "$scratch/config.json"
+  ) >/dev/null 2>&1 && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+assert cfg["channels"]["odoo"]["webhook_token"] == "patched-token"
+PY
+  then
+    pass "tokens: existing config.json gains channels.odoo.webhook_token"
+  else
+    fail "tokens: existing config.json gains channels.odoo.webhook_token" "token not written"
+  fi
+
+  # An operator-set token in config.json is not overwritten.
+  python3 - "$scratch/config.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+cfg = json.load(open(path, encoding="utf-8"))
+cfg["channels"]["odoo"]["webhook_token"] = "operator-token"
+json.dump(cfg, open(path, "w", encoding="utf-8"), indent=2)
+PY
+  if (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    # shellcheck disable=SC2034
+    TTS_READY=0
+    # shellcheck disable=SC2034
+    CFG_ODOO_WEBHOOK_TOKEN="patched-token"
+    patch_config_json_tts "$scratch/config.json"
+  ) >/dev/null 2>&1 && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+assert cfg["channels"]["odoo"]["webhook_token"] == "operator-token"
+PY
+  then
+    pass "tokens: operator-set webhook_token survives the patch"
+  else
+    fail "tokens: operator-set webhook_token survives the patch" "token overwritten"
+  fi
+}
+
 # ============================================================================
 # Run everything
 # ============================================================================
@@ -684,6 +798,7 @@ test_dry_run_no_write "install_native" "$NATIVE_SCRIPT"
 test_negative_paths
 test_compose_include_idempotent
 test_local_tts_wiring
+test_odoo_token_provisioning
 test_native_addons_path_idempotent
 test_native_uninstall_reverts
 test_patch_preserves_mode
