@@ -232,13 +232,27 @@ else
     fi
   else
     log "Installing local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
-    if [ ! -x "$OCR_PY" ]; then
-      python3 -m venv "$OCR_VENV" || die "python3 -m venv failed (install python3-venv / python3.10+)"
+    # A venv made without python3-venv (no ensurepip) has python3 but no pip:
+    # it cannot be repaired in place, so it is removed and recreated.
+    if [ -x "$OCR_PY" ] && ! "$OCR_PY" -m pip --version >/dev/null 2>&1; then
+      rm -rf "$OCR_VENV"
     fi
-    "$OCR_PY" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-    "$OCR_PY" -m pip install --quiet rapidocr onnxruntime || die "pip install rapidocr onnxruntime failed"
+    if [ ! -x "$OCR_PY" ]; then
+      # venv may exit 0 leaving a pip-less shell: the pip check below decides.
+      python3 -m venv "$OCR_VENV" >/dev/null 2>&1 || true
+    fi
+    if [ -x "$OCR_PY" ] && "$OCR_PY" -m pip --version >/dev/null 2>&1; then
+      "$OCR_PY" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
+      "$OCR_PY" -m pip install --quiet rapidocr onnxruntime \
+        || warn "pip install rapidocr onnxruntime failed (no network?) — scanned invoices will fall back to the vision model"
+    else
+      # Never leave a pip-less venv behind: the next run would trust it.
+      rm -rf "$OCR_VENV"
+      warn "python3 -m venv produced no pip: install python3-venv (Debian/Ubuntu: apt install python3-venv) and re-run"
+      warn "Local OCR runtime skipped — scanned invoices will fall back to the vision model"
+    fi
   fi
-  if "$OCR_PY" -c "import rapidocr, onnxruntime" >/dev/null 2>&1; then
+  if [ -x "$OCR_PY" ] && "$OCR_PY" -c "import rapidocr, onnxruntime" >/dev/null 2>&1; then
     OCR_READY=true
     log "Local OCR runtime ready: $OCR_PY"
     # Ship the ocr-invoice skill next to the workspace so the MCP server can be registered.
@@ -249,8 +263,39 @@ else
       warn "ocr-invoice skill not found at $OCR_SKILL_SRC — run 'odooclaw onboard', then re-run this script"
       OCR_READY=false
     fi
+    # Fetch the PP-OCRv6 weights now (RapidOCR downloads them on first use) so the
+    # first invoice does not need network. A failure here is not fatal: the
+    # engine fetches them later when it can.
+    if [ "$OCR_READY" = "true" ] && [ -f "$OCR_SKILL_DST/rapidocr_extractor.py" ]; then
+      # RapidOCR fetches the tier weights on the first inference, not on import:
+      # run one on a drawn word so the cache is warm before any invoice arrives.
+      WARM_PY="$OCR_SKILL_DST/.warmup_ocr.py"
+      cat > "$WARM_PY" <<'PY'
+import os
+import tempfile
+
+from PIL import Image, ImageDraw
+
+import rapidocr_extractor as rx
+
+im = Image.new("RGB", (360, 90), "white")
+ImageDraw.Draw(im).text((12, 30), "FACTURA Total 21,00", fill="black")
+path = os.path.join(tempfile.gettempdir(), "odooclaw-ocr-warmup.png")
+im.save(path)
+try:
+    rx._run_engine(rx._get_engine(), path)
+finally:
+    os.unlink(path)
+PY
+      if ( cd "$OCR_SKILL_DST" && "$OCR_PY" "$WARM_PY" ) >/dev/null 2>&1; then
+        log "PP-OCRv6 weights ready (cached in the venv, no network needed for the first invoice)"
+      else
+        warn "Could not pre-download the PP-OCRv6 weights — the first invoice will fetch them"
+      fi
+      rm -f "$WARM_PY"
+    fi
   else
-    warn "Local OCR runtime verification failed — the skill will fall back to the vision model"
+    warn "Local OCR runtime not available — scanned invoices use the vision model"
   fi
 fi
 

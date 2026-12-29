@@ -47,6 +47,15 @@ scratch file, all in one call.
   An invoice usually spans 1-3 pages and can reach 10; pages are read in order
   up to the cap so totals on page 5 still close the arithmetic.
 - `include_text=false`: return the structured fields without the whole text.
+- A document holding several independent invoices is split by the invoice
+  number each page opens (`FACTURA: 202509117`, `INVOICE # ...`, at the start
+  of a line); continuation pages stay with their invoice, so page count never
+  decides. Each invoice is validated on its own and `ocr-create-vendor-bill`
+  books one bill per invoice; a rejected one goes to review on its own. The
+  extraction reply carries `invoice_count` and an `invoices` list when there
+  is more than one, and `validation_issues` names the case
+  (`document contains N invoices (a, b): split it before booking`) when the
+  document cannot be split.
 - Works on PDFs, images and plain text. Audio goes to `whisper-stt`, not here.
 - `review_required` is true when the numbers did not validate: the text is
   still returned, the amounts are not to be trusted.

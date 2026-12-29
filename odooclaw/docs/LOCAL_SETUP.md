@@ -28,11 +28,15 @@ It detects your platform automatically:
    `~/.odooclaw/models/` (skips existing files; `--force` re-downloads).
    - MLX models are snapshots (config + safetensors + tokenizer).
 3. **Local OCR runtime** — creates `~/.odooclaw/venv-ocr` (Python >= 3.10) and
-   installs `rapidocr` + `onnxruntime` (PP-OCRv6, Apache-2.0, CPU only, ~31 MB
-   of models bundled in the wheel). Copies the `ocr-invoice` skill into the
-   workspace and registers it as an MCP server in the gateway config, so
-   scanned invoices are read locally before any vision model. Skips on
-   re-runs; `--force` upgrades it, `--skip-ocr` leaves it out.
+   installs `rapidocr` + `onnxruntime` (PP-OCRv6, Apache-2.0, CPU only; the
+   `tiny` tier used by default is ~6 MB of weights, warmed by the installer with
+   one drawn word). Copies the `ocr-invoice` skill into the workspace and
+   registers it as an MCP server in the gateway config (`OCR_MODE=auto`,
+   `OCR_RAPIDOCR_TIER=tiny`, `OCR_MAX_PAGES=10`), so scanned invoices are read
+   locally before any vision model. Skips on re-runs; `--force` upgrades it,
+   `--skip-ocr` leaves it out. Needs `python3-venv` (`apt install python3-venv`);
+   without it the installer warns and continues, and invoices fall back to the
+   vision model. Details: [OCR_LOCAL_ENGINE.md](OCR_LOCAL_ENGINE.md).
 4. **Gateway config** — writes `~/.odooclaw/config.json` with local
    OpenAI-compatible endpoints:
    - Chat: `http://127.0.0.1:8082/v1` (odooclaw-local)
@@ -101,3 +105,28 @@ curl http://127.0.0.1:8093/v1/chat/completions \
   LFM architecture.
 - Model directories and ports can be overridden with env vars:
   `ODOOCLAW_HOME`, `LLAMA_PORT`, `VISION_PORT`.
+
+## Verifying the local OCR without a model server
+
+The OCR runtime answers on its own: no llama.cpp or oMLX process is needed.
+
+```bash
+# 1. Runtime and skill are installed
+~/.odooclaw/venv-ocr/bin/python3 -c "import rapidocr, onnxruntime; print('ocr ok')"
+ls ~/.odooclaw/workspace/skills/ocr-invoice/server.py
+
+# 2. The gateway config registers the MCP server
+python3 -c "import json;print(json.load(open('$HOME/.odooclaw/config.json'))['tools']['mcp']['servers']['ocr-invoice'])"
+
+# 3. Read a real scanned invoice (first call downloads the tiny weights, ~6 MB)
+cd ~/.odooclaw/workspace/skills/ocr-invoice
+~/.odooclaw/venv-ocr/bin/python3 -c "
+import rapidocr_extractor as rx
+print(rx.extract_invoice_rapidocr(open('invoice.pdf','rb').read())['invoice_data'])
+"
+```
+
+Expected: `ocr ok`, the server path, the MCP block (`venv-ocr/bin/python3`,
+`server.py`, `OCR_MODE=auto`, `OCR_RAPIDOCR_TIER=tiny`, `OCR_MAX_PAGES=10`) and
+an `invoice_data` dict with the reference, date, supplier NIF and totals.
+`OCR_RAPIDOCR_TIER=small` can be set in that block if a scan does not close.
