@@ -177,15 +177,73 @@ class OdooClient:
         }
         return self._post(payload)
 
-    def upload_voice(self, mp3_bytes, filename):
+    def upload_voice(self, mp3_bytes, filename, model=None, res_id=None):
         attachment_id = self.create("ir.attachment", {
             "name": filename,
             "datas": base64.b64encode(mp3_bytes).decode("utf-8"),
-            "res_model": "discuss.channel",
-            "res_id": 0,
+            "res_model": model or "discuss.channel",
+            "res_id": res_id or 0,
         })
         metadata_id = self.create("discuss.voice.metadata", {"attachment_id": attachment_id})
         return attachment_id, metadata_id
+
+    def call_kw(self, model, method, args, kwargs=None):
+        if not self.uid:
+            self.authenticate()
+        payload = {
+            "jsonrpc": "2.0", "method": "call", "id": 3,
+            "params": {"model": model, "method": method, "args": args, "kwargs": kwargs or {}},
+        }
+        return self._post(payload)
+
+    def bot_partner_id(self):
+        """Partner id of the OdooClaw bot user, if the bot module is installed.
+
+        Posting with author_id=bot partner makes the note come from OdooClaw
+        (not from the admin account the gateway logs in as) and keeps the bot
+        module from treating its own voice note as a new user message.
+        """
+        if getattr(self, "_bot_partner_id", None) is not None:
+            return self._bot_partner_id or None
+        self._bot_partner_id = 0
+        try:
+            data = self.call_kw(
+                "ir.model.data", "search_read",
+                [[["module", "=", "mail_bot_odooclaw"], ["name", "=", "odooclaw_bot"]]],
+                {"fields": ["res_id", "model"]},
+            )
+            if not data:
+                return None
+            if data[0].get("model") == "res.users":
+                users = self.call_kw(
+                    "res.users", "read", [[data[0]["res_id"]], ["partner_id"]]
+                )
+            else:
+                users = [{"partner_id": [data[0]["res_id"], ""]}]
+            if users and users[0].get("partner_id"):
+                self._bot_partner_id = users[0]["partner_id"][0]
+        except Exception as exc:  # noqa: BLE001 - optional enhancement
+            log(f"Could not resolve the OdooClaw bot partner: {exc}")
+        return self._bot_partner_id or None
+
+    def post_voice_message(self, model, res_id, attachment_id, body=None):
+        """Post the uploaded voice attachment to the thread as a message.
+
+        Odoo 18 refuses `voice_ids` in message_post ("Those values are not
+        supported when posting or notifying: voice_ids"): the voice bubble
+        comes from the discuss.voice.metadata linked to the attachment, so
+        attachment_ids alone is the correct call.
+        """
+        kwargs = {
+            "body": body or "🎤 Nota de voz",
+            "attachment_ids": [attachment_id],
+            "message_type": "comment",
+            "subtype_xmlid": "mail.mt_comment",
+        }
+        author_id = self.bot_partner_id()
+        if author_id:
+            kwargs["author_id"] = author_id
+        return self.call_kw(model, "message_post", [[res_id]], kwargs)
 
 
 class LocalTTS:
@@ -274,6 +332,14 @@ def build_tools():
                         "type": "string",
                         "description": f"Language code, default {DEFAULT_LANGUAGE} ({languages}).",
                     },
+                    "model": {
+                        "type": "string",
+                        "description": "Thread model to post the voice note to (usually discuss.channel). Omit to only upload the audio.",
+                    },
+                    "res_id": {
+                        "type": "integer",
+                        "description": "Thread id for model (the channel id, e.g. discuss.channel_19 -> 19). When model and res_id are given the voice note is posted to the thread directly.",
+                    },
                 },
                 "required": ["text"],
             },
@@ -313,6 +379,8 @@ def handle_request(request):
             text = args.get("text")
             voice = args.get("voice")
             language = args.get("language")
+            thread_model = args.get("model")
+            thread_res_id = args.get("res_id")
             if not text:
                 res = {"isError": True, "content": "'text' is required"}
             else:
@@ -320,19 +388,37 @@ def handle_request(request):
                     log(f"Synthesizing {len(text)} chars with voice {voice or DEFAULT_VOICE}")
                     mp3 = tts.synthesize(text, voice=voice, language=language)
                     filename = f"voice_{uuid.uuid4().hex[:8]}.mp3"
-                    attachment_id, metadata_id = odoo.upload_voice(mp3, filename)
+                    res_id_int = None
+                    if thread_res_id not in (None, ""):
+                        try:
+                            res_id_int = int(thread_res_id)
+                        except (TypeError, ValueError):
+                            raise RuntimeError(f"res_id must be an integer, got {thread_res_id!r}")
+                    attachment_id, metadata_id = odoo.upload_voice(
+                        mp3, filename, model=thread_model if res_id_int else None, res_id=res_id_int
+                    )
                     payload = {
                         "success": True,
                         "attachment_id": attachment_id,
                         "voice_metadata_id": metadata_id,
                         "filename": filename,
-                        "message": "Audio generated locally and uploaded. Use odoo-mcp to post it to the channel with attachment_ids and voice_ids.",
-                        "odoo_message_post": {
+                        "message": "Audio generated locally and uploaded.",
+                    }
+                    if res_id_int:
+                        payload["message_id"] = odoo.post_voice_message(
+                            thread_model or "discuss.channel", res_id_int, attachment_id
+                        )
+                        payload["posted_to"] = f"{thread_model or 'discuss.channel'},{res_id_int}"
+                        payload["message"] = "Audio generated locally and posted to the thread as a voice note."
+                    else:
+                        payload["message"] += (
+                            " No channel given: repeat the call with model and res_id "
+                            "(the current chat id) to post it, or attach attachment_id with message_post."
+                        )
+                        payload["next_message_post"] = {
                             "body": "🎤 Nota de voz",
                             "attachment_ids": [attachment_id],
-                            "voice_ids": [metadata_id],
-                        },
-                    }
+                        }
                     res = {"content": json.dumps(payload, ensure_ascii=False)}
                 except Exception as exc:  # noqa: BLE001 - reported back to the model
                     res = {"isError": True, "content": f"TTS failed: {exc}"}

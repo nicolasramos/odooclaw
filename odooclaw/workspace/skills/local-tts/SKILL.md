@@ -27,8 +27,11 @@ Synthesizes audio from text with the local engine and uploads it to Odoo.
 - `text` (required): Text to convert to speech. Long text is split into sentences automatically.
 - `voice` (optional): Voice name. Default: `lucia` (Spanish).
 - `language` (optional): Language code, default `es`.
+- `model` (optional): Thread model to post the voice note to, usually `discuss.channel`.
+- `res_id` (optional): Thread id (the channel id: `discuss.channel_4` -> `4`).
 
-**Returns:** `attachment_id` and `voice_metadata_id` to use in Odoo `message_post`.
+**Returns:** `attachment_id` and `voice_metadata_id`; when `model` and `res_id`
+are given the voice note is posted to the thread and `message_id` is returned.
 
 ### tts-list-voices
 
@@ -88,22 +91,30 @@ After generating the audio:
 
 1. The skill creates an `ir.attachment` with the audio file
 2. Creates a `discuss.voice.metadata` record linking to the attachment
-3. Returns `attachment_id` and `voice_metadata_id` to include in `message_post`
+3. If `model` and `res_id` were given, it calls `message_post` on that thread
+   with `attachment_ids=[attachment_id]` and returns `message_id`
 
-**Posting the voice note to Odoo:**
+**Posting the voice note:** pass the current chat to the tool, e.g.
+`tts-synthesize(text="...", model="discuss.channel", res_id=4)`. When the
+OdooClaw bot module is installed the note is posted as the OdooClaw user, so
+the bot does not answer its own note.
+
 ```python
-# Using odoo-mcp tools after tts-synthesize returns the ids
+# What the tool does with model/res_id (and what you can do yourself):
 {
   "model": "discuss.channel",
   "method": "message_post",
   "args": [[channel_id]],
   "kwargs": {
     "body": "🎤 Nota de voz",
-    "attachment_ids": [attachment_id_from_tts],
-    "voice_ids": [voice_metadata_id_from_tts]
+    "attachment_ids": [attachment_id_from_tts]
   }
 }
 ```
+
+Do NOT pass `voice_ids` to `message_post`: Odoo 18 rejects it ("Those values
+are not supported when posting or notifying: voice_ids"). The voice bubble
+comes from the `discuss.voice.metadata` already linked to the attachment.
 
 ## Environment Variables
 
