@@ -51,7 +51,9 @@ RUN pip install --no-cache-dir \
     edge-tts \
     aiohttp \
     openai-whisper \
-    neutts==2.0.1
+    neutts==2.0.1 \
+    rapidocr \
+    onnxruntime
 
 # Pre-download whisper model small (so it doesn't download on first use)
 RUN python3 -c "import whisper; whisper.load_model('small')" || echo "Model pre-download skipped"
@@ -87,6 +89,9 @@ RUN chmod +x /usr/local/bin/ocr-invoice-mcp.py
 # 4-layer pipeline engine (OCR_MODE=pipeline): pipeline.py must sit next to the MCP script
 COPY workspace/skills/ocr-invoice/pipeline.py /usr/local/bin/pipeline.py
 RUN chmod +x /usr/local/bin/pipeline.py
+# Local CPU OCR engine (PP-OCRv6): rapidocr_extractor.py must sit next to the MCP script
+COPY workspace/skills/ocr-invoice/rapidocr_extractor.py /usr/local/bin/rapidocr_extractor.py
+RUN chmod +x /usr/local/bin/rapidocr_extractor.py
 # read_document: attachment bytes -> text -> structured block (imported by server.py)
 COPY workspace/skills/ocr-invoice/document_reader.py /usr/local/bin/document_reader.py
 

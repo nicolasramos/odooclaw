@@ -168,6 +168,21 @@ class WhisperSTT:
         log(f"Delegated attachment reads to uid={self._delegated_uid}")
         return self._delegated_uid
 
+    def _delegated_headers(self):
+        """Shared secret for the internal /odooclaw/* routes.
+
+        ``/odooclaw/call_kw_as_user`` is guarded by ``security.authorize()``:
+        the ``X-OdooClaw-Token`` header carrying the module's reply token (or
+        the service secret). Without it the call is a 401 and the voice note is
+        never read. The gateway already exports the secret to its MCP servers
+        as ODOOCLAW_REPLY_TOKEN; accept the webhook token name too.
+        """
+        token = (
+            os.environ.get("ODOOCLAW_WEBHOOK_TOKEN", "").strip()
+            or os.environ.get("ODOOCLAW_REPLY_TOKEN", "").strip()
+        )
+        return {"X-OdooClaw-Token": token} if token else {}
+
     def _read_attachment(self, attachment_id: int, delegated: bool) -> tuple:
         """Return (rows, error_message)."""
         fields = ["datas", "name", "mimetype"]
@@ -194,8 +209,16 @@ class WhisperSTT:
             }
             endpoint = f"{self._odoo_url}/web/dataset/call_kw"
 
-        resp = self._session.post(endpoint, json=payload, timeout=30)
-        resp.raise_for_status()
+        try:
+            resp = self._session.post(
+                endpoint,
+                json=payload,
+                timeout=30,
+                headers=self._delegated_headers() if delegated else None,
+            )
+            resp.raise_for_status()
+        except Exception as exc:  # noqa: BLE001 - the caller falls back to a direct read
+            return [], str(exc)
         data = resp.json()
 
         if data.get("status") == "error":

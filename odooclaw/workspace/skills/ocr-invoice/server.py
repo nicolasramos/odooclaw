@@ -120,7 +120,7 @@ class OdooOCRSkill:
 
         self.ocr_api_base = os.environ.get("OCR_API_BASE", "").rstrip("/")
         self.ocr_timeout = float(os.environ.get("OCR_TIMEOUT_SECONDS", "240"))
-        self.ocr_max_pages = int(os.environ.get("OCR_MAX_PAGES", "4"))
+        self.ocr_max_pages = int(os.environ.get("OCR_MAX_PAGES", "10"))
         self.ocr_image_dpi = int(os.environ.get("OCR_IMAGE_DPI", "170"))
 
         self.session = None
@@ -1759,7 +1759,7 @@ class OdooOCRSkill:
         except ImportError:
             return {
                 "isError": True,
-                "content": "rapidocr_extractor no disponible (pip install rapidocr-onnxruntime)",
+                "content": "rapidocr_extractor no disponible (pip install rapidocr onnxruntime)",
             }
         pdf_data = attachment.get("data")
         if not pdf_data:
@@ -1893,7 +1893,7 @@ class OdooOCRSkill:
                 ),
             }
 
-        return {
+        result = {
             "invoice_data": {
                 "partner_name": payload.get("partner_name") or "",
                 "vendor_name": payload.get("partner_name") or "",
@@ -1914,6 +1914,28 @@ class OdooOCRSkill:
             "raw_text": payload.get("text"),
             "text_source": payload.get("text_source"),
         }
+        if isinstance(payload.get("invoices"), list) and len(payload["invoices"]) > 1:
+            result["invoices"] = [
+                {
+                    "partner_name": one.get("partner_name") or "",
+                    "vendor_name": one.get("partner_name") or "",
+                    "vendor_vat": one.get("vat") or "",
+                    "invoice_number": one.get("invoice_number") or "",
+                    "invoice_date": one.get("invoice_date") or "",
+                    "amount_total": one.get("amount_total"),
+                    "subtotal": one.get("amount_untaxed"),
+                    "amount_untaxed": one.get("amount_untaxed"),
+                    "amount_tax": one.get("amount_tax"),
+                    "currency": one.get("currency") or "EUR",
+                    "invoice_line_ids": one.get("lines") or [],
+                    "fiscal_found": one.get("fiscal_found", False),
+                    "is_reverse_charge": one.get("is_reverse_charge", False),
+                    "validation_ok": one.get("validation_ok", False),
+                    "validation_issues": one.get("issues", []),
+                }
+                for one in payload["invoices"]
+            ]
+        return result
 
     def extract_invoice(
         self,
@@ -1941,6 +1963,8 @@ class OdooOCRSkill:
         doc_res = self._call_document_reader(attachment)
         if not doc_res.get("isError"):
             extracted = doc_res.get("invoice_data") or {}
+            if isinstance(doc_res.get("invoices"), list) and len(doc_res["invoices"]) > 1:
+                extracted["invoices"] = doc_res["invoices"]
             raw_text = doc_res.get("raw_text")
             log(
                 f"text-layer path used for attachment {attachment_id} "
@@ -2081,13 +2105,139 @@ class OdooOCRSkill:
                 raw_text = vision_res.get("raw_text")
 
         invoice_data = self._normalize_invoice(extracted or {})
+        payload_out = {
+            "success": True,
+            "attachment_id": attachment_id,
+            "invoice_data": invoice_data,
+            "raw_response": raw_text,
+        }
+        extra = (extracted or {}).get("invoices") if isinstance(extracted, dict) else None
+        if isinstance(extra, list) and len(extra) > 1:
+            # Independent invoices in one attachment: each one is its own
+            # document, so the caller can create one bill per invoice.
+            payload_out["invoices"] = [self._normalize_invoice(one) for one in extra]
+            payload_out["invoice_count"] = len(extra)
+        return {"content": json.dumps(payload_out, ensure_ascii=False)}
+
+    def _book_invoice(self, invoice_data, attachment, attachment_id, report=True):
+        """Run the creation gates for ONE invoice and write its bill.
+
+        Shared by the single-invoice path and by each invoice of a document
+        that holds several independent ones, so the gates (amounts, validation,
+        NIF control digit) cannot differ between the two.
+        """
+
+        def report_outcome(*args, **kwargs):
+            if report:
+                self._report_intake_outcome(*args, **kwargs)
+
+        # A bill with no amounts is worse than no bill: it looks booked, it
+        # reaches the accountant, and the original document is already attached
+        # to it. When every engine failed to read a number, say so and create
+        # nothing instead of writing a 0.00 draft.
+        if not self._has_usable_amounts(invoice_data):
+            report_outcome(
+                attachment_id,
+                reason="No total or priced line could be read from the document",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create a vendor bill with no amounts: the document gave "
+                    f"no total and no priced line (ref={invoice_data.get('ref') or ''!r}, "
+                    f"partner={invoice_data.get('partner_name') or ''!r}, "
+                    f"attachment={attachment_id}). Nothing was created. Send a PDF with a "
+                    "text layer and retry, or configure an OCR engine for scans."
+                ),
+            }
+
+        # Hard validators (NIF control digit, bookable total) decide, not the
+        # model: a field the pipeline flagged fails review and the bill is not
+        # created, so a model's 0.99 confidence cannot book a bad fiscal id.
+        if not invoice_data.get("validation_ok"):
+            issues = invoice_data.get("validation_issues") or []
+            report_outcome(
+                attachment_id,
+                reason=", ".join(str(i) for i in issues) or "Declared for human review",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create the vendor bill: validation failed "
+                    f"({', '.join(str(i) for i in issues) or 'declared for review'}). "
+                    f"The document is sent to human review instead of being booked. "
+                    f"attachment={attachment_id}."
+                ),
+            }
+
+        # Hard field gate at the creation boundary: NIF and total. The pipeline
+        # already refuses an invalid control digit, but an ABSENT NIF passes its
+        # validation (there is nothing to invalidate) — and a booked supplier
+        # invoice without a fiscal id is exactly what the gate exists to stop.
+        # Re-checking validity here keeps the boundary self-contained: whatever
+        # engine produced invoice_data, no bill is written without a NIF that
+        # passes the deterministic control-digit check.
+        partner_vat = str(invoice_data.get("partner_vat") or "").strip()
+        if not partner_vat:
+            report_outcome(
+                attachment_id,
+                reason="NIF could not be read from the document: hard field gate",
+            )
+            return {
+                "isError": True,
+                "content": (
+                    "Refusing to create the vendor bill: no NIF was read from the "
+                    "document. NIF and total are the hard fields — without them "
+                    "there is no bill. The document is sent to human review. "
+                    f"attachment={attachment_id}."
+                ),
+            }
+        try:
+            from pipeline import validate_nif
+
+            if not validate_nif(partner_vat):
+                report_outcome(
+                    attachment_id,
+                    reason=f"vat: NIF/CIF with invalid control digit ({partner_vat})",
+                )
+                return {
+                    "isError": True,
+                    "content": (
+                        f"Refusing to create the vendor bill: the NIF {partner_vat} "
+                        "fails the control-digit check. The document is sent to "
+                        f"human review. attachment={attachment_id}."
+                    ),
+                }
+        except ImportError:  # pragma: no cover — pipeline sits next to server.py
+            pass
+
+        create_res = self._create_vendor_bill(invoice_data, attachment)
+        if create_res.get("isError"):
+            # The document passed every gate but the write failed (permissions,
+            # accounting config). It must not vanish from the queue: review
+            # holds it with the reason until a human can retry.
+            report_outcome(
+                attachment_id,
+                reason=f"Bill creation failed: {create_res.get('content')}",
+            )
+            return create_res
+
+        # Record the destination in the intake queue so the review queue stays
+        # truthful: this document became an account.move (criterion 1).
+        report_outcome(
+            attachment_id,
+            created_model="account.move",
+            created_res_id=create_res["move_id"],
+        )
+
         return {
             "content": json.dumps(
                 {
                     "success": True,
-                    "attachment_id": attachment_id,
+                    "move_id": create_res["move_id"],
+                    "partner_id": create_res["partner_id"],
+                    "attachment_linked": create_res["attachment_linked"],
                     "invoice_data": invoice_data,
-                    "raw_response": raw_text,
                 },
                 ensure_ascii=False,
             )
@@ -2135,122 +2285,73 @@ class OdooOCRSkill:
 
         payload = json.loads(str(ext_res.get("content", "{}")))
         invoice_data = payload.get("invoice_data", {})
+        invoices = payload.get("invoices")
+        if not isinstance(invoices, list) or len(invoices) < 2:
+            invoices = None
 
         if dry_run:
-            return {
-                "content": json.dumps(
-                    {"success": True, "dry_run": True, "invoice_data": invoice_data},
-                    ensure_ascii=False,
-                )
-            }
+            out = {"success": True, "dry_run": True, "invoice_data": invoice_data}
+            if invoices:
+                out["invoices"] = invoices
+            return {"content": json.dumps(out, ensure_ascii=False)}
 
-        # A bill with no amounts is worse than no bill: it looks booked, it
-        # reaches the accountant, and the original document is already attached
-        # to it. When every engine failed to read a number, say so and create
-        # nothing instead of writing a 0.00 draft.
-        if not self._has_usable_amounts(invoice_data):
-            self._report_intake_outcome(
-                attachment_id,
-                reason="No total or priced line could be read from the document",
-            )
-            return {
-                "isError": True,
-                "content": (
-                    "Refusing to create a vendor bill with no amounts: the document gave "
-                    f"no total and no priced line (ref={invoice_data.get('ref') or ''!r}, "
-                    f"partner={invoice_data.get('partner_name') or ''!r}, "
-                    f"attachment={attachment_id}). Nothing was created. Send a PDF with a "
-                    "text layer and retry, or configure an OCR engine for scans."
-                ),
-            }
+        if not invoices:
+            return self._book_invoice(invoice_data, attachment, attachment_id)
 
-        # Hard validators (NIF control digit, bookable total) decide, not the
-        # model: a field the pipeline flagged fails review and the bill is not
-        # created, so a model's 0.99 confidence cannot book a bad fiscal id.
-        if not invoice_data.get("validation_ok"):
-            issues = invoice_data.get("validation_issues") or []
-            self._report_intake_outcome(
-                attachment_id,
-                reason=", ".join(str(i) for i in issues) or "Declared for human review",
-            )
-            return {
-                "isError": True,
-                "content": (
-                    "Refusing to create the vendor bill: validation failed "
-                    f"({', '.join(str(i) for i in issues) or 'declared for review'}). "
-                    f"The document is sent to human review instead of being booked. "
-                    f"attachment={attachment_id}."
-                ),
-            }
-
-        # Hard field gate at the creation boundary: NIF and total. The pipeline
-        # already refuses an invalid control digit, but an ABSENT NIF passes its
-        # validation (there is nothing to invalidate) — and a booked supplier
-        # invoice without a fiscal id is exactly what the gate exists to stop.
-        # Re-checking validity here keeps the boundary self-contained: whatever
-        # engine produced invoice_data, no bill is written without a NIF that
-        # passes the deterministic control-digit check.
-        partner_vat = str(invoice_data.get("partner_vat") or "").strip()
-        if not partner_vat:
-            self._report_intake_outcome(
-                attachment_id,
-                reason="NIF could not be read from the document: hard field gate",
-            )
-            return {
-                "isError": True,
-                "content": (
-                    "Refusing to create the vendor bill: no NIF was read from the "
-                    "document. NIF and total are the hard fields — without them "
-                    "there is no bill. The document is sent to human review. "
-                    f"attachment={attachment_id}."
-                ),
-            }
-        try:
-            from pipeline import validate_nif
-
-            if not validate_nif(partner_vat):
-                self._report_intake_outcome(
-                    attachment_id,
-                    reason=f"vat: NIF/CIF with invalid control digit ({partner_vat})",
-                )
-                return {
-                    "isError": True,
-                    "content": (
-                        f"Refusing to create the vendor bill: the NIF {partner_vat} "
-                        "fails the control-digit check. The document is sent to "
-                        f"human review. attachment={attachment_id}."
-                    ),
+        # One attachment holding independent invoices (each page opens its own
+        # invoice number): one bill per invoice, with the same hard gates per
+        # invoice. A single invoice spread over several pages never lands
+        # here: it is one invoice with one number.
+        results = []
+        for one in invoices:
+            res_one = self._book_invoice(one, attachment, attachment_id, report=False)
+            parsed = {}
+            try:
+                parsed = json.loads(str(res_one.get("content", "{}")))
+            except Exception:  # noqa: BLE001 - an error carries plain text
+                parsed = {}
+            results.append(
+                {
+                    "ok": not res_one.get("isError"),
+                    "move_id": parsed.get("move_id"),
+                    "invoice_data": parsed.get("invoice_data") or one,
+                    "error": res_one.get("content") if res_one.get("isError") else None,
                 }
-        except ImportError:  # pragma: no cover — pipeline sits next to server.py
-            pass
-
-        create_res = self._create_vendor_bill(invoice_data, attachment)
-        if create_res.get("isError"):
-            # The document passed every gate but the write failed (permissions,
-            # accounting config). It must not vanish from the queue: review
-            # holds it with the reason until a human can retry.
+            )
+        created = [row for row in results if row["ok"]]
+        failed = [row for row in results if not row["ok"]]
+        if not created:
             self._report_intake_outcome(
                 attachment_id,
-                reason=f"Bill creation failed: {create_res.get('content')}",
+                reason=(
+                    f"None of the {len(invoices)} invoices in the document passed "
+                    "validation: sent to human review"
+                ),
             )
-            return create_res
-
-        # Record the destination in the intake queue so the review queue stays
-        # truthful: this document became an account.move (criterion 1).
+            return {
+                "isError": True,
+                "content": json.dumps(
+                    {"success": False, "invoices": results}, ensure_ascii=False
+                ),
+            }
         self._report_intake_outcome(
             attachment_id,
             created_model="account.move",
-            created_res_id=create_res["move_id"],
+            created_res_id=created[0]["move_id"],
+            reason=(
+                f"{len(created)} bills created from {len(invoices)} invoices in one document"
+                + (f"; {len(failed)} failed validation" if failed else "")
+            ),
         )
-
         return {
             "content": json.dumps(
                 {
                     "success": True,
-                    "move_id": create_res["move_id"],
-                    "partner_id": create_res["partner_id"],
-                    "attachment_linked": create_res["attachment_linked"],
-                    "invoice_data": invoice_data,
+                    "move_ids": [row["move_id"] for row in created],
+                    "invoices": results,
+                    # The headline invoice is one that actually became a bill, so
+                    # a chat summary cannot describe a rejected one as booked.
+                    "invoice_data": created[0]["invoice_data"],
                 },
                 ensure_ascii=False,
             )

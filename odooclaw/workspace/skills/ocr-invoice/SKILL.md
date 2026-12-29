@@ -35,7 +35,7 @@ scratch file, all in one call.
 ```json
 {
   "attachment_id": 1234,
-  "max_pages": 4,
+  "max_pages": 10,
   "include_text": true,
   "sender_id": 7,
   "company_id": 3,
@@ -43,7 +43,9 @@ scratch file, all in one call.
 }
 ```
 
-- `max_pages`: PDF pages to read (default `OCR_MAX_PAGES`, capped at 20).
+- `max_pages`: PDF pages to read (default `OCR_MAX_PAGES`, 10, capped at 20).
+  An invoice usually spans 1-3 pages and can reach 10; pages are read in order
+  up to the cap so totals on page 5 still close the arithmetic.
 - `include_text=false`: return the structured fields without the whole text.
 - Works on PDFs, images and plain text. Audio goes to `whisper-stt`, not here.
 - `review_required` is true when the numbers did not validate: the text is
@@ -159,9 +161,16 @@ Required:
 
 Optional:
 
+- `OCR_MODE` (default `auto`): `auto` tries the local CPU RapidOCR engine
+  (PP-OCRv6, `pip install rapidocr onnxruntime`) first, then an external
+  `OCR_API_BASE`, then the vision model; `rapidocr` forces the local engine;
+  `pipeline` runs the 4-layer pipeline
+- `OCR_RAPIDOCR_TIER` (default `tiny`): PP-OCRv6 model tier for the local
+  engine, `tiny` (~6 MB, ~0.7 s/page, ~450 MB RSS), `small` (~31 MB, 2-3 s) or
+  `medium` (~139 MB); all Apache-2.0 and CPU only
 - `OCR_API_BASE` (if an external `/v1/ocr/invoice` endpoint exists)
 - `OCR_TIMEOUT_SECONDS` (default: `240`)
-- `OCR_MAX_PAGES` (default: `4`)
+- `OCR_MAX_PAGES` (default: `10`)
 - `OCR_IMAGE_DPI` (default: `170`)
 - `OCR_READ_TIMEOUT_SECONDS` (default: `120`): budget for one `read_document` call
 - `OCR_READ_WORKDIR`: parent directory for the scratch file (default: system temp)
@@ -207,7 +216,8 @@ Also works with OpenAI-compatible endpoints (OVH, Groq, vLLM, etc.) that expose 
 ## Implementation notes
 
 - For PDF files, it converts pages to images with `pdftoppm`.
-- If `OCR_API_BASE` is set, it tries that endpoint first.
+- In `auto` mode it tries the local CPU OCR engine (`rapidocr` + `onnxruntime`,
+  PP-OCRv6, ~2-3 s per page) first, then `OCR_API_BASE`, then the vision model.
 - During vendor bill creation:
   - looks up partner by VAT, then by name;
   - creates partner if missing;

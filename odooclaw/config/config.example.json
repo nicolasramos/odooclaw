@@ -370,8 +370,10 @@
             "VISION_MODEL": "gpt-4o-mini",
             "OPENAI_API_KEY": "sk-your-vision-key",
             "OCR_TIMEOUT_SECONDS": "240",
-            "OCR_MAX_PAGES": "4",
-            "OCR_IMAGE_DPI": "170"
+            "OCR_MAX_PAGES": "10",
+            "OCR_IMAGE_DPI": "170",
+            "OCR_MODE": "auto",
+            "OCR_RAPIDOCR_TIER": "tiny"
           }
         },
         "filesystem": {

@@ -88,6 +88,36 @@ result = run_pipeline("invoice.pdf", cfg)
 # Fields the document never stated are ABSENT from the result (not "" / null).
 ```
 
+## Local CPU OCR engine (PP-OCRv6)
+
+The skill's `OCR_MODE=auto` (default) reads scanned invoices with the local
+RapidOCR engine before touching any vision model:
+
+```bash
+pip install rapidocr onnxruntime   # PP-OCRv6, Apache-2.0, CPU only
+```
+
+The model tier is chosen with `OCR_RAPIDOCR_TIER`, and every tier is Apache-2.0
+and runs on CPU with onnxruntime:
+
+| Tier | ONNX models | Peak RSS | Speed (1 page) | When |
+| --- | --- | --- | --- | --- |
+| `tiny` (default) | ~6 MB (1.5M params) | ~450 MB | ~0.7-1 s | always; lighter than Caspian OCR Mini (~630 MB) |
+| `small` | ~31 MB (7.7M params) | ~680 MB | ~2-3 s | opt-in when a tenant wants more accuracy |
+| `medium` | ~139 MB (34.5M params) | not measured | not measured | opt-in |
+
+`tiny` read the same header, `Base`/`Tipo`/`IGIC`/`Total` block and numbers as
+`small` on the two reference invoices, so it is the default.
+
+`scripts/setup-local.sh` does this inside `~/.odooclaw/venv-ocr` and registers
+the MCP server in the gateway config. The field parsing goes through the
+positional parser plus the deterministic fiscal block
+(`pipeline.layer2_fiscal`); when no fiscal block is found the positional result
+is kept. The legacy package `rapidocr_onnxruntime` (PP-OCRv4) still works if it
+is the only one installed. To use another engine entirely, set `OCR_MODE=vision`
+or `OCR_MODE=pipeline` with your own endpoints; `--skip-ocr` skips the CPU
+runtime in the installer.
+
 ## MCP integration (server.py)
 
 `OCR_MODE=pipeline` selects the 4-layer pipeline inside the OCR MCP server:
