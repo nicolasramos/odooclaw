@@ -132,3 +132,21 @@ def test_missing_fiscal_block_is_declared_for_review():
     assert data.get("fiscal_found") is None
     assert data["validation_ok"] is False
     assert any("missing" in i for i in data["validation_issues"])
+
+
+def test_rapidocr_params_default_to_tiny(monkeypatch):
+    rapidocr = pytest.importorskip("rapidocr")
+    monkeypatch.delenv("OCR_RAPIDOCR_TIER", raising=False)
+    params = rx._rapidocr_params()
+    assert params["Det.model_type"] == rapidocr.ModelType.TINY
+    assert params["Rec.model_type"] == rapidocr.ModelType.TINY
+    assert params["Rec.ocr_version"].value == "PP-OCRv6"
+    assert params["Global.use_cls"] is False
+
+
+def test_rapidocr_params_honour_tier_env(monkeypatch):
+    rapidocr = pytest.importorskip("rapidocr")
+    monkeypatch.setenv("OCR_RAPIDOCR_TIER", "small")
+    assert rx._rapidocr_params()["Rec.model_type"] == rapidocr.ModelType.SMALL
+    monkeypatch.setenv("OCR_RAPIDOCR_TIER", "nonsense")
+    assert rx._rapidocr_params()["Det.model_type"] == rapidocr.ModelType.TINY

@@ -359,7 +359,8 @@
             "OCR_TIMEOUT_SECONDS": "240",
             "OCR_MAX_PAGES": "4",
             "OCR_IMAGE_DPI": "170",
-            "OCR_MODE": "auto"
+            "OCR_MODE": "auto",
+            "OCR_RAPIDOCR_TIER": "tiny"
           }
         },
         "filesystem": {

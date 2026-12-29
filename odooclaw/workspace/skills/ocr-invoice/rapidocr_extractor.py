@@ -105,6 +105,37 @@ _engine = None
 _engine_api = None  # "v3" (rapidocr >= 3, PP-OCRv6) | "legacy" (rapidocr_onnxruntime, PP-OCRv4)
 
 
+def _rapidocr_params() -> dict:
+    """Modelo PP-OCRv6 segun OCR_RAPIDOCR_TIER (tiny por defecto).
+
+    Todos son Apache-2.0 y corren en CPU con onnxruntime; lo unico que cambia
+    es el tamano de los pesos y el coste: tiny ~6 MB (1.5M parametros), small
+    ~31 MB (7.7M), medium ~139 MB (34.5M). tiny lee la cabecera, el bloque
+    fiscal y los totales igual que small con 5 veces menos pesos.
+    """
+    tier = os.environ.get("OCR_RAPIDOCR_TIER", "tiny").strip().lower()
+    if tier not in ("tiny", "small", "medium"):
+        tier = "tiny"
+    from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion
+
+    model_type = {
+        "tiny": ModelType.TINY,
+        "small": ModelType.SMALL,
+        "medium": ModelType.MEDIUM,
+    }[tier]
+    return {
+        "Det.engine_type": EngineType.ONNXRUNTIME,
+        "Det.lang_type": LangDet.CH,
+        "Det.model_type": model_type,
+        "Det.ocr_version": OCRVersion.PPOCRV6,
+        "Rec.engine_type": EngineType.ONNXRUNTIME,
+        "Rec.lang_type": LangRec.CH,
+        "Rec.model_type": model_type,
+        "Rec.ocr_version": OCRVersion.PPOCRV6,
+        "Global.use_cls": False,
+    }
+
+
 def _get_engine():
     global _engine, _engine_api
     if _engine is not None:
@@ -113,7 +144,10 @@ def _get_engine():
         # rapidocr >= 3.x trae PP-OCRv6 (Apache-2.0) y devuelve RapidOCROutput.
         from rapidocr import RapidOCR
 
-        _engine = RapidOCR()
+        try:
+            _engine = RapidOCR(params=_rapidocr_params())
+        except Exception:
+            _engine = RapidOCR()
         _engine_api = "v3"
     except ImportError:
         try:

@@ -163,6 +163,9 @@ Optional:
   (PP-OCRv6, `pip install rapidocr onnxruntime`) first, then an external
   `OCR_API_BASE`, then the vision model; `rapidocr` forces the local engine;
   `pipeline` runs the 4-layer pipeline
+- `OCR_RAPIDOCR_TIER` (default `tiny`): PP-OCRv6 model tier for the local
+  engine, `tiny` (~6 MB, ~0.7 s/page, ~450 MB RSS), `small` (~31 MB, 2-3 s) or
+  `medium` (~139 MB); all Apache-2.0 and CPU only
 - `OCR_API_BASE` (if an external `/v1/ocr/invoice` endpoint exists)
 - `OCR_TIMEOUT_SECONDS` (default: `240`)
 - `OCR_MAX_PAGES` (default: `4`)
