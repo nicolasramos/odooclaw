@@ -69,6 +69,12 @@ class WhisperSTT:
     def _authenticate(self):
         self._session = requests.Session()
         self._session.headers.update({"Content-Type": "application/json"})
+        # /odooclaw/call_kw_as_user is authorized by this shared secret (the
+        # same value the gateway gets in .docker/odoo.env). Without it Odoo
+        # answers 401 when reading the note through the delegated user.
+        _token = os.environ.get("ODOOCLAW_REPLY_TOKEN", "").strip()
+        if _token:
+            self._session.headers.update({"X-OdooClaw-Token": _token})
 
         payload = {
             "jsonrpc": "2.0",

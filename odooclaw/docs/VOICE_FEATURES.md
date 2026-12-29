@@ -7,7 +7,8 @@ OdooClaw supports **voice messages** in both directions through two new MCP skil
 | Feature | Skill | Description |
 |---------|-------|-------------|
 | **STT** (Speech-to-Text) | `whisper-stt` | Transcribes voice notes from Odoo |
-| **TTS** (Text-to-Speech) | `edge-tts` | Generates voice responses |
+| **TTS** (Text-to-Speech) | `local-tts` | Generates voice responses locally on CPU (NeuTTS Mini 1, no internet) |
+| **TTS, cloud** (optional) | `edge-tts` | Microsoft Edge voices; the installer leaves it disabled |
 
 ---
 
@@ -89,13 +90,40 @@ environment:
 
 ## Sending Voice Responses (TTS)
 
-### How It Works
+### Local TTS (default): NeuTTS Mini 1 on CPU
 
-1. User asks for voice output ("read this aloud", "voice response")
-2. LLM uses `edge-tts` skill to generate audio
+The installers (`install_doodba.sh`, `install_native.sh` follow-up) download the
+NeuTTS Mini 1 weights (~122 MB) into `odooclaw/models/neutts-mini-1`, mount
+them at `/models` in the gateway container and enable the `local-tts` MCP
+server with voice `lucia` (Spanish). Nothing leaves the server: no API key, no
+internet, no per-character cost.
+
+| Knob | Value |
+|------|-------|
+| MCP server | `local-tts` (`local-tts-mcp.py`) |
+| Tools | `tts-synthesize`, `tts-list-voices` |
+| Default voice | `lucia` (`TTS_DEFAULT_VOICE`); 22 built-in voices, 9 languages |
+| Model files | `/models/neutts-mini-1`: backbone + decoder GGUF (the voice encoder is only needed to clone a voice) |
+| Audio | WAV 24 kHz from the model, MP3 with ffmpeg, uploaded as `ir.attachment` + `discuss.voice.metadata` |
+| Long text | Split into <=300-character chunks automatically (the engine caps a call at 30 s of audio) |
+| Telemetry | Off: `NEUTTS_TELEMETRY=0`, `DO_NOT_TRACK=1`, `telemetry=False` |
+| Licence | NeuTTS Open License 1.1: commercial use free below 1,000,000 USD annual revenue |
+| Skip it | `install_doodba.sh --no-tts` keeps the cloud `edge-tts` enabled instead |
+| Weights mirror | https://huggingface.co/nicolasramos/odooclaw-tts-mini-1 (files verified against upstream SHA256SUMS) |
+
+How it works:
+
+1. User asks for voice output ("read this aloud", "voice response", "mándame un audio")
+2. LLM uses the `local-tts` skill (`tts-synthesize`)
 3. Audio is uploaded to Odoo as `ir.attachment`
 4. Voice metadata (`discuss.voice.metadata`) is created
 5. Bot responds with a playable voice note
+
+### Cloud TTS (optional): edge-tts
+
+`edge-tts` is still shipped and can be re-enabled in `config.json` by setting
+its `enabled` flag back to `true`. It needs internet access to Microsoft's
+service.
 
 ### Available Voices
 
@@ -125,10 +153,86 @@ environment:
 
 ### Using TTS
 
-The LLM automatically uses `edge-tts-synthesize` when:
-- User asks for "voice response"
-- User asks to "read this aloud"
-- User requests audio output
+The LLM automatically calls the voice tool of the enabled TTS server when the
+user asks for "voice response", "read this aloud", or any request for audio
+output. With the default install the tool is `tts-synthesize` (`local-tts`);
+with `edge-tts` enabled it is `edge-tts-synthesize`.
+
+### Voice note delivery
+
+The local TTS tool creates the `ir.attachment` with its `discuss.voice.metadata`
+and, when `model` and `res_id` are passed (`discuss.channel`, channel id),
+posts the message itself. `voice_ids` must NOT be sent to `message_post`: Odoo
+18 rejects it; the player comes from the metadata linked to the attachment.
+
+### Odoo side wiring (bot <-> gateway)
+
+The bot module and the gateway share two secrets. Both must match on each side
+or the conversation silently dies with 401/403:
+
+| Odoo system parameter (`ir.config_parameter`) | Gateway setting |
+|-----------------------------------------------|-----------------|
+| `odooclaw.webhook_url` (`http://odooclaw:18790/webhook/odoo`) | fixed path, no change |
+| `odooclaw.webhook_token` | `channels.odoo.webhook_token` / `ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN` |
+| `odooclaw.reply_token` | `ODOOCLAW_REPLY_TOKEN` in the gateway env |
+
+`install_doodba.sh` (1.3.2 and later) provisions both secrets itself: it
+generates `ODOOCLAW_WEBHOOK_TOKEN` and `ODOOCLAW_REPLY_TOKEN` into
+`.docker/odoo.env` (and the webhook token into `config.json`), so the `odoo`
+and `odooclaw` services receive the same values and there is nothing to type in
+Odoo. Re-runs keep the existing values; a token already present in `config.json`
+or in the env file is respected.
+
+`mail_bot_odooclaw` reads `odooclaw.webhook_token` / `odooclaw.reply_token`
+from `ir.config_parameter` first and falls back to `ODOOCLAW_WEBHOOK_TOKEN` /
+`ODOOCLAW_REPLY_TOKEN` from the environment when the parameter is empty (an
+explicit system parameter still wins). That fallback is what makes a fresh
+install work out of the box, including delegated RPC (`/odooclaw/call_kw_as_user`)
+used by whisper-stt, ocr-invoice and odoo-mcp, which answers 401 when
+`reply_token` is nowhere to be found.
+
+The gateway's HTTP server must listen on `0.0.0.0` (`gateway.host`, or
+`ODOOCLAW_GATEWAY_HOST=0.0.0.0`): with the default `127.0.0.1` the Odoo
+container gets "connection refused" on `/webhook/odoo`. `install_doodba.sh`
+1.3.1 and later writes `0.0.0.0` and repairs old configs on re-run.
+
+---
+
+## Changing the TTS engine
+
+The gateway starts every MCP server marked `"enabled": true` under
+`tools.mcp.servers` in `odooclaw/config/config.json` and exposes its tools to
+the model. There is no separate TTS setting: the engine in use is whichever
+TTS server is enabled, so a site can pick any of them.
+
+**Switch a site to the cloud voices (`edge-tts`):**
+
+1. In `odooclaw/config/config.json` set
+   `tools.mcp.servers.local-tts.enabled` to `false` and
+   `tools.mcp.servers.edge-tts.enabled` to `true`.
+2. Restart the gateway: `docker compose -f prod.yaml -f odooclaw.yaml up -d odooclaw`.
+3. Ask for a voice note again: the model now sees `edge-tts-synthesize`.
+
+**Switch back to the local engine:** the same two flags in reverse
+(`local-tts` true, `edge-tts` false).
+
+**Use a different TTS engine:** add its MCP server under `tools.mcp.servers`
+(`command`, `args`, `env`) with `"enabled": true` and disable `local-tts` and
+`edge-tts`. Any server that uploads an `ir.attachment` plus a
+`discuss.voice.metadata` and returns their ids works; the contract is
+described in `workspace/skills/local-tts/SKILL.md`.
+
+**Changing the voice** of the local engine is `TTS_DEFAULT_VOICE` inside the
+`local-tts` env block (any of the 22 built-in voices, see
+`workspace/skills/local-tts/SKILL.md`).
+
+Notes:
+
+- The installer does not undo a manual choice: once `local-tts` exists in
+  `config.json`, `install_doodba.sh` only fills missing env keys and never
+  flips an `enabled` flag. To opt out at install time use `--no-tts`.
+- Removing the `local-tts` entry from `config.json` before re-running the
+  installer makes it re-apply the default (local TTS on).
 
 ---
 
@@ -157,8 +261,9 @@ services:
        - STT_API_KEY=${STT_API_KEY}
        - STT_OPENAI_MODEL=${STT_OPENAI_MODEL:-whisper-1}
       
-      # Voice (TTS - No config needed)
-      # Edge TTS is included by default
+      # Voice (TTS): configured in config.json, not here
+      # local-tts env: TTS_DEFAULT_VOICE, TTS_LANGUAGE, TTS_MODELS_DIR,
+      # TTS_THREADS, TTS_SEED, TTS_MAX_CHARS, NEUTTS_TELEMETRY=0
 ```
 
 ### MCP Servers
@@ -184,8 +289,21 @@ Both voice skills are configured in `config.json`:
             "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
           }
         },
-        "edge-tts": {
+        "local-tts": {
           "enabled": true,
+          "command": "local-tts-mcp.py",
+          "args": [],
+          "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": "lucia",
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1"
+          }
+        },
+        "edge-tts": {
+          "enabled": false,
           "command": "edge-tts-mcp.py",
           "args": [],
           "env": {
@@ -216,7 +334,7 @@ The AI agent automatically:
 The AI agent automatically:
 
 1. Detects user wants voice output
-2. Calls `edge-tts-synthesize` with text and optional voice
+2. Calls the enabled TTS tool: `tts-synthesize` (local) or `edge-tts-synthesize` (cloud)
 3. Gets back `attachment_id` and `voice_metadata_id`
 4. Uses `odoo-mcp` tools to post the message with attachments:
 
@@ -253,9 +371,24 @@ The AI agent automatically:
 
 ### TTS Issues
 
+**`local-tts`: "TTS failed: missing GGUF file(s)"**
+- The weights volume is empty: check `odooclaw/models/neutts-mini-1/` has
+  `neutts-backbone-q8_0.gguf` and `neutts-decoder-q8_0.gguf` (~76 MB).
+- Re-run `install_doodba.sh` (the download is retried) or download the files
+  from https://huggingface.co/nicolasramos/odooclaw-tts-mini-1.
+
+**`local-tts`: "TTS failed: ffmpeg failed"**
+- The gateway image ships ffmpeg; rebuild it: `docker compose ... build odooclaw`.
+
+**`local-tts`: unknown voice**
+- Call `tts-list-voices`; the es voices are `lucia` (default), `carmen`,
+  `diego`. English: `amelia`, `oscar`.
+
 **"edge-tts not found"**
 - Rebuild Docker container with updated Dockerfile
 - Verify `edge-tts` is in pip install
+- `edge-tts` is disabled by default; enable it in `config.json` (see
+  "Changing the TTS engine")
 
 **Voice not playing in Odoo**
 - Ensure `voice_ids` is included in message_post
@@ -269,8 +402,11 @@ The AI agent automatically:
 |------|----------|
 | STT MCP command | `whisper-stt-mcp.py` (PATH) |
 | STT Skill Doc | `workspace/skills/whisper-stt/SKILL.md` |
-| TTS MCP command | `edge-tts-mcp.py` (PATH) |
-| TTS Skill Doc | `workspace/skills/edge-tts/SKILL.md` |
+| TTS MCP command (local) | `local-tts-mcp.py` (PATH) |
+| TTS Skill Doc (local) | `workspace/skills/local-tts/SKILL.md` |
+| TTS model files | `odooclaw/models/neutts-mini-1/` on the host, `/models/neutts-mini-1` in the container |
+| TTS MCP command (cloud) | `edge-tts-mcp.py` (PATH) |
+| TTS Skill Doc (cloud) | `workspace/skills/edge-tts/SKILL.md` |
 | Odoo Module | `odoo/custom/src/private/mail_bot_odooclaw/` |
 | Dockerfile | `docker/Dockerfile` |
 | Config | `config/config.json` |

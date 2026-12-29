@@ -29,7 +29,7 @@ PASS_COUNT=0
 FAIL_COUNT=0
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/odooclaw-installer-tests.XXXXXX")"
-# shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
+# shellcheck disable=SC2317,SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -rf "$TMP_ROOT"; }
 trap cleanup EXIT
 
@@ -464,6 +464,326 @@ test_mutation_self_check() {
 }
 
 # ============================================================================
+# Local TTS (NeuTTS Mini 1): model download, config migration, --no-tts
+# ============================================================================
+sha256_of() {
+  { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | awk '{print $1}'
+}
+
+test_local_tts_wiring() {
+  local scratch rc sha out before after
+
+  # --- ensure_tts_model_file: checksum verified, idempotent, rejects garbage
+  scratch="$TMP_ROOT/tts-models"
+  mkdir -p "$scratch/src"
+  printf 'backbone-bytes\n' > "$scratch/src/neutts-backbone-q8_0.gguf"
+  sha="$(sha256_of "$scratch/src/neutts-backbone-q8_0.gguf")"
+
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$scratch/src/neutts-backbone-q8_0.gguf" "$scratch/models/neutts-backbone-q8_0.gguf"; then
+    pass "local-tts: model file downloaded and sha256 verified"
+  else
+    fail "local-tts: model file downloaded and sha256 verified" "rc=$rc"
+  fi
+
+  # A file already on disk with the right hash is not downloaded again: make
+  # the source unreadable and the call must still succeed.
+  mv "$scratch/src/neutts-backbone-q8_0.gguf" "$scratch/src/moved-away"
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && [ ! -e "$scratch/models/neutts-backbone-q8_0.gguf.part" ]; then
+    pass "local-tts: existing model with right hash is kept (no re-download)"
+  else
+    fail "local-tts: existing model with right hash is kept (no re-download)" "rc=$rc"
+  fi
+
+  # Wrong hash: the download is discarded and nothing is left behind.
+  printf 'tampered\n' > "$scratch/src/neutts-backbone-q8_0.gguf"
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$4
+  env TTS_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_tts_model_file "$2" "$3" "$4"
+  ' _ "$DOODBA_SCRIPT" "neutts-backbone-q8_0.gguf" "$sha" "$scratch/models-bad" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -e "$scratch/models-bad/neutts-backbone-q8_0.gguf" ] && [ ! -e "$scratch/models-bad/neutts-backbone-q8_0.gguf.part" ]; then
+    pass "local-tts: checksum mismatch refuses the file and leaves nothing behind"
+  else
+    fail "local-tts: checksum mismatch refuses the file and leaves nothing behind" "rc=$rc"
+  fi
+
+  # --- patch_config_json_tts: existing install gets local-tts, edge-tts off
+  if command -v python3 >/dev/null 2>&1; then
+    scratch="$TMP_ROOT/tts-config"
+    mkdir -p "$scratch"
+    cat > "$scratch/config.json" <<'JSON'
+{
+  "agents": { "defaults": { "provider": "openai", "model": "gpt-4o-mini" } },
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "edge-tts": { "enabled": true, "command": "edge-tts-mcp.py", "args": [], "env": { "PYTHONUNBUFFERED": "1" } }
+      }
+    }
+  }
+}
+JSON
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      TTS_READY=1
+      patch_config_json_tts "$scratch/config.json"
+    ) >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+servers = cfg["tools"]["mcp"]["servers"]
+local = servers["local-tts"]
+assert local["enabled"] is True
+assert local["command"] == "local-tts-mcp.py"
+assert local["env"]["TTS_MODELS_DIR"] == "/models/neutts-mini-1"
+assert local["env"]["TTS_DEFAULT_VOICE"] == "lucia"
+assert local["env"]["NEUTTS_TELEMETRY"] == "0"
+assert servers["edge-tts"]["enabled"] is False
+PY
+    then
+      pass "local-tts: existing config.json gains local-tts and disables edge-tts"
+    else
+      fail "local-tts: existing config.json gains local-tts and disables edge-tts" "rc=$rc"
+    fi
+
+    # Second run is a no-op: no new backup, same bytes.
+    before="$(snapshot "$scratch")"
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      TTS_READY=1
+      patch_config_json_tts "$scratch/config.json"
+    ) >/dev/null 2>&1
+    after="$(snapshot "$scratch")"
+    if [ "$before" = "$after" ]; then
+      pass "local-tts: config patch is a no-op on re-run (no new backup)"
+    else
+      fail "local-tts: config patch is a no-op on re-run (no new backup)" "tree changed on re-run"
+    fi
+
+    # Without a ready model: local-tts is NOT added, edge-tts stays enabled,
+    # and the file is left byte-identical (a later run retries the download).
+    scratch="$TMP_ROOT/tts-config-fallback"
+    mkdir -p "$scratch"
+    cat > "$scratch/config.json" <<'JSON'
+{"tools": {"mcp": {"servers": {"edge-tts": {"enabled": true, "command": "edge-tts-mcp.py", "args": []}}}}}
+JSON
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+      TTS_READY=0
+      patch_config_json_tts "$scratch/config.json"
+    ) >/dev/null 2>&1
+    if python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+servers = cfg["tools"]["mcp"]["servers"]
+assert "local-tts" not in servers, "local-tts added without a ready model"
+assert servers["edge-tts"]["enabled"] is True, "edge-tts disabled without a ready model"
+assert cfg["gateway"]["host"] == "0.0.0.0", "gateway.host not opened for the Odoo webhook"
+PY
+    then
+      pass "local-tts: model not ready -> no local-tts, edge-tts stays on, gateway opened"
+    else
+      fail "local-tts: model not ready -> no local-tts, edge-tts stays on, gateway opened" "unexpected config"
+    fi
+
+    # Operator switched the site to edge-tts: the installer must respect it.
+    scratch="$TMP_ROOT/tts-config-switch"
+    mkdir -p "$scratch"
+    cat > "$scratch/config.json" <<'JSON'
+{
+  "tools": {
+    "mcp": {
+      "servers": {
+        "local-tts": { "enabled": false, "command": "local-tts-mcp.py", "args": [], "env": { "TTS_DEFAULT_VOICE": "carmen" } },
+        "edge-tts": { "enabled": true, "command": "edge-tts-mcp.py", "args": [] }
+      }
+    }
+  }
+}
+JSON
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+      TTS_READY=1
+      patch_config_json_tts "$scratch/config.json"
+    ) >/dev/null 2>&1
+    if python3 - "$scratch/config.json" <<'PY'
+import json, sys
+servers = json.load(open(sys.argv[1], encoding="utf-8"))["tools"]["mcp"]["servers"]
+assert servers["local-tts"]["enabled"] is False, "installer flipped local-tts back on"
+assert servers["edge-tts"]["enabled"] is True, "installer disabled the chosen edge-tts"
+assert servers["local-tts"]["env"]["TTS_DEFAULT_VOICE"] == "carmen", "operator voice overwritten"
+assert servers["local-tts"]["env"]["TTS_LANGUAGE"] == "es", "missing env key not filled"
+assert servers["local-tts"]["env"]["NEUTTS_TELEMETRY"] == "0"
+assert json.load(open(sys.argv[1], encoding="utf-8"))["gateway"]["host"] == "0.0.0.0"
+PY
+    then
+      pass "local-tts: operator's engine choice and voice survive a re-run"
+    else
+      fail "local-tts: operator's engine choice and voice survive a re-run" "flags or env overwritten"
+    fi
+  else
+    pass "local-tts: python3 absent, config patch assertions skipped"
+  fi
+
+  # --- --dry-run announces the local TTS (and --no-tts opts out)
+  scratch="$TMP_ROOT/tts-dryrun"
+  make_fake_doodba_project "$scratch/project" "18.0" >/dev/null
+  out="$( cd "$scratch/project" && bash "$DOODBA_SCRIPT" --dry-run --yes --odoo-version 18.0 2>&1 )"
+  if printf '%s' "$out" | grep -q 'Local TTS:      enabled'; then
+    pass "local-tts: --dry-run announces local TTS enabled by default"
+  else
+    fail "local-tts: --dry-run announces local TTS enabled by default" "$(printf '%s' "$out" | grep -i 'local tts' | head -1)"
+  fi
+  out="$( cd "$scratch/project" && bash "$DOODBA_SCRIPT" --dry-run --yes --odoo-version 18.0 --no-tts 2>&1 )"
+  if printf '%s' "$out" | grep -q 'Local TTS:      disabled'; then
+    pass "local-tts: --no-tts disables it in --dry-run"
+  else
+    fail "local-tts: --no-tts disables it in --dry-run" "$(printf '%s' "$out" | grep -i 'local tts' | head -1)"
+  fi
+}
+
+
+test_odoo_token_provisioning() {
+  local scratch out webhook reply
+  scratch="$TMP_ROOT/odoo-tokens"
+  mkdir -p "$scratch/.docker" "$scratch/odooclaw/config"
+
+  # First run with no files: two fresh, different hex secrets.
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  webhook="${out%% *}"
+  reply="${out#* }"
+  if [ "${#webhook}" -eq 48 ] && [ "${#reply}" -eq 48 ] && [ "$webhook" != "$reply" ]; then
+    pass "tokens: installer generates two 48-char secrets for webhook and reply"
+  else
+    fail "tokens: installer generates two 48-char secrets for webhook and reply" "got ${#webhook}/${#reply}"
+  fi
+
+  # Re-run keeps the existing values written in .docker/odoo.env.
+  cat > "$scratch/.docker/odoo.env" <<EOF
+ODOOCLAW_WEBHOOK_TOKEN=$webhook
+ODOOCLAW_REPLY_TOKEN=$reply
+EOF
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  if [ "$out" = "$webhook $reply" ]; then
+    pass "tokens: re-run reuses the secrets already in .docker/odoo.env"
+  else
+    fail "tokens: re-run reuses the secrets already in .docker/odoo.env" "values changed"
+  fi
+
+  # Existing config.json webhook_token is adopted when the env has none.
+  rm -f "$scratch/.docker/odoo.env"
+  cat > "$scratch/odooclaw/config/config.json" <<'JSON'
+{"channels": {"odoo": {"enabled": true, "webhook_token": "existing-token"}}}
+JSON
+  out="$( cd "$scratch" && bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    seed_odoo_tokens
+    printf "%s %s" "$CFG_ODOO_WEBHOOK_TOKEN" "$CFG_ODOO_REPLY_TOKEN"
+  ' _ "$DOODBA_SCRIPT" )"
+  webhook="${out%% *}"
+  if [ "$webhook" = "existing-token" ]; then
+    pass "tokens: webhook token already in config.json is kept"
+  else
+    fail "tokens: webhook token already in config.json is kept" "got $webhook"
+  fi
+
+  # The config patch fills channels.odoo.webhook_token when it is missing.
+  scratch="$TMP_ROOT/odoo-tokens-config"
+  mkdir -p "$scratch"
+  cat > "$scratch/config.json" <<'JSON'
+{"channels": {"odoo": {"enabled": true}}, "tools": {"mcp": {"servers": {}}}}
+JSON
+  if (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+    TTS_READY=0
+    # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+    CFG_ODOO_WEBHOOK_TOKEN="patched-token"
+    patch_config_json_tts "$scratch/config.json"
+  ) >/dev/null 2>&1 && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+assert cfg["channels"]["odoo"]["webhook_token"] == "patched-token"
+PY
+  then
+    pass "tokens: existing config.json gains channels.odoo.webhook_token"
+  else
+    fail "tokens: existing config.json gains channels.odoo.webhook_token" "token not written"
+  fi
+
+  # An operator-set token in config.json is not overwritten.
+  python3 - "$scratch/config.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+cfg = json.load(open(path, encoding="utf-8"))
+cfg["channels"]["odoo"]["webhook_token"] = "operator-token"
+json.dump(cfg, open(path, "w", encoding="utf-8"), indent=2)
+PY
+  if (
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    # shellcheck disable=SC2034
+    TTS_READY=0
+    # shellcheck disable=SC2034
+    CFG_ODOO_WEBHOOK_TOKEN="patched-token"
+    patch_config_json_tts "$scratch/config.json"
+  ) >/dev/null 2>&1 && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+assert cfg["channels"]["odoo"]["webhook_token"] == "operator-token"
+PY
+  then
+    pass "tokens: operator-set webhook_token survives the patch"
+  else
+    fail "tokens: operator-set webhook_token survives the patch" "token overwritten"
+  fi
+}
+
+# ============================================================================
 # Run everything
 # ============================================================================
 echo "== OdooClaw installer test harness =="
@@ -477,6 +797,8 @@ test_dry_run_no_write "install_doodba" "$DOODBA_SCRIPT"
 test_dry_run_no_write "install_native" "$NATIVE_SCRIPT"
 test_negative_paths
 test_compose_include_idempotent
+test_local_tts_wiring
+test_odoo_token_provisioning
 test_native_addons_path_idempotent
 test_native_uninstall_reverts
 test_patch_preserves_mode

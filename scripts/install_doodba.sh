@@ -19,7 +19,7 @@
 set -euo pipefail
 
 # -- Constants ---------------------------------------------------------------
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.2"
 readonly SCRIPT_VERSION
 readonly ODOOCLAW_REPO="https://github.com/nicolasramos/odooclaw"
 # The Odoo modules live in their own repository since their extraction out of
@@ -37,10 +37,25 @@ readonly ADDONS_TEMP_REPO
 # Doodba stack that already runs Odoo 19.
 readonly SUPPORTED_VERSIONS=("16.0" "17.0" "18.0" "19.0")
 
+# Local TTS (NeuTTS Mini 1 on CPU). Weights are mirrored under our own
+# Hugging Face repo so the installer can download them unattended; the three
+# hashes below come from that repo's SHA256SUMS.
+readonly TTS_MODELS_REPO="nicolasramos/odooclaw-tts-mini-1"
+TTS_MODELS_BASE_URL="${TTS_MODELS_BASE_URL:-https://huggingface.co/${TTS_MODELS_REPO}/resolve/main}"
+readonly TTS_MODELS_BASE_URL
+readonly TTS_MODELS_SUBDIR="odooclaw/models/neutts-mini-1"
+TTS_DEFAULT_VOICE="${TTS_DEFAULT_VOICE:-lucia}"
+readonly TTS_DEFAULT_VOICE
+readonly TTS_BACKBONE_SHA="03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119"
+readonly TTS_DECODER_SHA="3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d"
+readonly TTS_CONFIG_SHA="ec547e9ac8d964987062919bbc89c9d5145ca7190f8dd7f517041ec6805ee574"
+
 # -- Runtime state (set by parse_args) ---------------------------------------
 ASSUME_YES=0
 DRY_RUN=0
 ODOO_VERSION_OVERRIDE=""
+INSTALL_TTS=1
+TTS_READY=0
 
 # -- Color helpers -----------------------------------------------------------
 RED="" GREEN="" YELLOW="" BLUE="" BOLD="" RESET=""
@@ -81,6 +96,8 @@ Options:
   --yes, -y,
   --non-interactive       Accept all defaults; never prompt. Secrets must
                           come from the environment (see below).
+  --no-tts                Skip the local TTS model (NeuTTS Mini 1, ~122 MB)
+                          and leave the cloud edge-tts enabled instead.
   --dry-run, -n           Print the installation plan and exit. Creates
                           and modifies nothing.
 
@@ -98,6 +115,10 @@ Environment variables (used with --yes):
                            Browser Copilot service      (default: 0)
   ODOOCLAW_BROWSER_COPILOT_DOMAINS
                            Allowed domains for the Browser Copilot
+  TTS_DEFAULT_VOICE        Voice for the local TTS   (default: lucia)
+  TTS_MODELS_BASE_URL      Alternative download base for the local TTS
+                           model files                 (default: the
+                           nicolasramos/odooclaw-tts-mini-1 HF repo)
 
 Examples:
   bash install_doodba.sh --dry-run --odoo-version 18.0
@@ -157,6 +178,10 @@ parse_args() {
         ;;
       --yes|-y|--non-interactive)
         ASSUME_YES=1
+        shift
+        ;;
+      --no-tts)
+        INSTALL_TTS=0
         shift
         ;;
       --dry-run|-n)
@@ -414,6 +439,9 @@ phase_dry_run_plan() {
   echo "    odoo/custom/src/private/odooclaw_mcp/        - module dependency (replaced)"
   echo "    odooclaw/                                   - gateway source (build context)"
   echo "    odooclaw/config/config.json                 - created only if absent"
+  if [ "$INSTALL_TTS" -eq 1 ]; then
+    echo "    odooclaw/models/neutts-mini-1/              - local TTS model (NeuTTS Mini 1, ~122 MB, sha256 checked)"
+  fi
   echo "    odooclaw.yaml                               - compose services (odooclaw, redis)"
   echo "    .docker/odoo.env                            - backed up, OdooClaw block appended"
   echo "    devel.yaml / prod.yaml                      - 'include: odooclaw.yaml' added (backed up)"
@@ -432,6 +460,11 @@ phase_dry_run_plan() {
     1|true|yes) echo "    Browser Copilot: enabled" ;;
     *)          echo "    Browser Copilot: disabled (set ODOOCLAW_BROWSER_COPILOT=1 to enable)" ;;
   esac
+  if [ "$INSTALL_TTS" -eq 1 ]; then
+    echo "    Local TTS:      enabled (NeuTTS Mini 1 on CPU, voice ${TTS_DEFAULT_VOICE}; edge-tts disabled)"
+  else
+    echo "    Local TTS:      disabled (--no-tts; edge-tts cloud stays enabled)"
+  fi
   echo ""
   printf '  %bNo files were created or modified.%b\n' "$GREEN" "$RESET"
 }
@@ -519,6 +552,186 @@ phase_clone_and_copy() {
   mkdir -p "$ODOOCLAW_DIR/examples"
   cp -R "$TEMP_REPO/examples/doodba/." "$ODOOCLAW_DIR/examples/" 2>/dev/null || true
   ok "Example files copied to ${ODOOCLAW_DIR}/examples/"
+}
+
+# ============================================================================
+# PHASE 3b: Local TTS model (NeuTTS Mini 1, CPU)
+# ============================================================================
+tts_sha256() {
+  sha256sum "$1" 2>/dev/null | awk '{print $1}'
+}
+
+# ensure_tts_model_file <filename> <sha256> [subdir]
+# Idempotent: a file already on disk with the right hash is kept as is.
+ensure_tts_model_file() {
+  local name="$1" sha="$2" dir="${3:-$TTS_MODELS_SUBDIR}"
+  local dest="${dir}/${name}"
+
+  mkdir -p "$dir"
+  if [ -f "$dest" ] && [ "$(tts_sha256 "$dest")" = "$sha" ]; then
+    log "TTS model already present: ${name}"
+    return 0
+  fi
+  if ! curl -fsSL --retry 3 --connect-timeout 20 -o "${dest}.part" "${TTS_MODELS_BASE_URL}/${name}"; then
+    rm -f "${dest}.part"
+    warn "Could not download ${name} from ${TTS_MODELS_BASE_URL}"
+    return 1
+  fi
+  if [ "$(tts_sha256 "${dest}.part")" != "$sha" ]; then
+    rm -f "${dest}.part"
+    warn "Checksum mismatch for ${name}; the file was discarded"
+    return 1
+  fi
+  mv "${dest}.part" "$dest"
+  ok "TTS model downloaded: ${name} ($(du -h "$dest" | cut -f1))"
+}
+
+phase_tts_models() {
+  separator "Phase 3b/7: Local TTS model (NeuTTS Mini 1, CPU)"
+
+  if [ "$INSTALL_TTS" -ne 1 ]; then
+    log "Local TTS skipped (--no-tts); edge-tts stays enabled."
+    return 0
+  fi
+
+  local failed=0
+  ensure_tts_model_file "neutts-backbone-q8_0.gguf" "$TTS_BACKBONE_SHA" || failed=1
+  ensure_tts_model_file "neutts-decoder-q8_0.gguf" "$TTS_DECODER_SHA" || failed=1
+  ensure_tts_model_file "config.json" "$TTS_CONFIG_SHA" || failed=1
+
+  if [ "$failed" -eq 0 ]; then
+    TTS_READY=1
+    ok "Local TTS ready: voice ${TTS_DEFAULT_VOICE}, models in ${TTS_MODELS_SUBDIR}"
+  else
+    TTS_READY=0
+    warn "Local TTS model incomplete; edge-tts will stay enabled as fallback."
+    warn "Re-run the installer later to retry the download."
+  fi
+}
+
+# patch_config_json_tts <config.json>
+# Local TTS migration for an existing config.json:
+#   - local-tts absent and model ready      -> add it enabled, disable edge-tts
+#   - local-tts absent and model not ready  -> leave the file untouched (a
+#     later re-run retries the download)
+#   - local-tts already present             -> respect the operator's choice:
+#     only fill env keys that are missing, never flip an `enabled` flag. That
+#     is how a site switches between local-tts and edge-tts (or replaces the
+#     TTS server), and the installer must not undo it on the next run.
+# Writes nothing when the file already has the wanted values.
+patch_config_json_tts() {
+  local cfg="$1" result
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 not found: edit ${cfg} by hand to add the local-tts MCP server."
+    return 0
+  fi
+
+  if result="$(python3 - "$cfg" "$TTS_READY" "$TTS_DEFAULT_VOICE" "${CFG_ODOO_WEBHOOK_TOKEN:-}" <<'PY'
+import json
+import shutil
+import sys
+import time
+
+path, ready, voice = sys.argv[1], sys.argv[2], sys.argv[3]
+webhook_token = sys.argv[4] if len(sys.argv) > 4 else ""
+with open(path, encoding="utf-8") as fh:
+    cfg = json.load(fh)
+
+# The gateway HTTP server binds gateway.host (default 127.0.0.1). In the
+# container the Odoo side has to reach the webhook, so loopback would make
+# Odoo's POST /webhook/odoo fail with "connection refused".
+gateway = cfg.get("gateway")
+if not isinstance(gateway, dict):
+    gateway = {}
+    cfg["gateway"] = gateway
+if str(gateway.get("host", "") or "").strip() in ("", "127.0.0.1", "localhost"):
+    gateway["host"] = "0.0.0.0"
+gateway.setdefault("port", 18790)
+gateway_fixed = gateway.get("host") == "0.0.0.0"
+
+# Odoo signs webhooks with odooclaw.webhook_token (environment fallback:
+# ODOOCLAW_WEBHOOK_TOKEN) and the gateway checks channels.odoo.webhook_token.
+odoo_channel = cfg.setdefault("channels", {}).setdefault("odoo", {})
+token_filled = False
+if webhook_token and not str(odoo_channel.get("webhook_token", "") or "").strip():
+    odoo_channel["webhook_token"] = webhook_token
+    token_filled = True
+
+reasons = []
+if gateway_fixed:
+    reasons.append("gateway")
+if token_filled:
+    reasons.append("webhook-token")
+
+servers = cfg.setdefault("tools", {}).setdefault("mcp", {}).setdefault("servers", {})
+has_local = isinstance(servers.get("local-tts"), dict)
+
+if not has_local and ready != "1":
+    rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    with open(path, encoding="utf-8") as fh:
+        current = fh.read()
+    if rendered == current:
+        print("skipped")
+        sys.exit(0)
+    shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(rendered)
+    print("updated:" + "+".join(reasons) if reasons else "updated")
+    sys.exit(0)
+
+if has_local:
+    local = servers["local-tts"]
+    env = local.setdefault("env", {})
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.setdefault("TTS_MODELS_DIR", "/models/neutts-mini-1")
+    env.setdefault("TTS_DEFAULT_VOICE", voice)
+    env.setdefault("TTS_LANGUAGE", "es")
+    env.setdefault("NEUTTS_TELEMETRY", "0")
+    env.setdefault("DO_NOT_TRACK", "1")
+    action = "unchanged"
+else:
+    local = {
+        "enabled": True,
+        "command": "local-tts-mcp.py",
+        "args": [],
+        "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": voice,
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1",
+        },
+    }
+    servers["local-tts"] = local
+    if isinstance(servers.get("edge-tts"), dict):
+        servers["edge-tts"]["enabled"] = False
+    action = "updated:" + "+".join(["local-tts"] + reasons)
+
+rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+with open(path, encoding="utf-8") as fh:
+    current = fh.read()
+if rendered == current:
+    print("unchanged")
+    sys.exit(0)
+shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+if action == "unchanged" and reasons:
+    action = "updated:" + "+".join(reasons)
+print(action)
+PY
+  )"; then
+    case "$result" in
+      skipped)  log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
+      unchanged) ok "config.json already carries local-tts and the shared secrets; enabled flags untouched." ;;
+      updated:*) ok "config.json patched (${result#updated:})." ;;
+      *)         ok "config.json checked." ;;
+    esac
+  else
+    warn "Could not patch ${cfg}; add the local-tts server by hand."
+  fi
 }
 
 # ============================================================================
@@ -616,7 +829,58 @@ phase_configure() {
 # ============================================================================
 # PHASE 5: Generate config files
 # ============================================================================
+# random_hex_token <bytes>: hex secret with openssl, falling back to urandom.
+random_hex_token() {
+  local bytes="${1:-24}"
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex "$bytes"
+  else
+    head -c "$bytes" /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
+# The gateway and Odoo share two secrets:
+#   ODOOCLAW_WEBHOOK_TOKEN  Odoo signs the webhook with it; the gateway checks it
+#   ODOOCLAW_REPLY_TOKEN    the gateway sends it on delegated RPC to Odoo
+# Both go to .docker/odoo.env (read by the odoo service and by odooclaw) and
+# the webhook token also goes to config.json. Re-runs keep the existing values
+# so nothing has to be re-keyed in Odoo.
+seed_odoo_tokens() {
+  local env_file=".docker/odoo.env"
+  local config_file="odooclaw/config/config.json"
+  CFG_ODOO_WEBHOOK_TOKEN=""
+  CFG_ODOO_REPLY_TOKEN=""
+
+  if [ -f "$env_file" ]; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(grep -m1 '^ODOOCLAW_WEBHOOK_TOKEN=' "$env_file" | cut -d= -f2- || true)
+    CFG_ODOO_REPLY_TOKEN=$(grep -m1 '^ODOOCLAW_REPLY_TOKEN=' "$env_file" | cut -d= -f2- || true)
+  fi
+
+  if [ -z "$CFG_ODOO_WEBHOOK_TOKEN" ] && [ -s "$config_file" ] && command -v python3 >/dev/null 2>&1; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(python3 - "$config_file" <<'PYEXTRACT'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    print((cfg.get("channels", {}).get("odoo", {}) or {}).get("webhook_token", "") or "")
+except Exception:
+    print("")
+PYEXTRACT
+)
+  fi
+
+  if [ -z "$CFG_ODOO_WEBHOOK_TOKEN" ]; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(random_hex_token 24)
+  fi
+  if [ -z "$CFG_ODOO_REPLY_TOKEN" ]; then
+    CFG_ODOO_REPLY_TOKEN=$(random_hex_token 24)
+  fi
+}
+
 phase_generate_configs() {
+  seed_odoo_tokens
   separator "Phase 5/7: Generating configuration files"
 
   local env_file=".docker/odoo.env"
@@ -662,6 +926,7 @@ phase_generate_configs() {
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_BASE=\${OPENAI_API_BASE}"
     echo "ODOOCLAW_CHANNELS_ODOO_ENABLED=true"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0"
+    echo "ODOOCLAW_GATEWAY_HOST=0.0.0.0"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo"
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM="
@@ -669,6 +934,13 @@ phase_generate_configs() {
     echo "ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID="
     echo "ODOOCLAW_REDIS_URL=redis://redis:6379/0"
     echo "ODOOCLAW_JOB_STORE=odoo"
+    echo ""
+    echo "# Shared secrets (gateway <-> Odoo). Odoo reads them when the system"
+    echo "# parameter is empty; an explicit odooclaw.webhook_token /"
+    echo "# odooclaw.reply_token in Odoo still wins."
+    echo "ODOOCLAW_WEBHOOK_TOKEN=${CFG_ODOO_WEBHOOK_TOKEN}"
+    echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN=${CFG_ODOO_WEBHOOK_TOKEN}"
+    echo "ODOOCLAW_REPLY_TOKEN=${CFG_ODOO_REPLY_TOKEN}"
     echo "ODOOCLAW_WORKSPACE_PATH=/home/odooclaw/.odooclaw/workspace"
     if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
       echo ""
@@ -685,8 +957,14 @@ phase_generate_configs() {
   # --- config.json ---
   if [ -f "$config_file" ] && [ -s "$config_file" ]; then
     warn "Existing config.json found at ${config_file}. Keeping it."
+    patch_config_json_tts "$config_file"
     warn "Review it manually to ensure provider/channel settings are correct."
   else
+    local tts_enabled="false" edge_tts_enabled="true"
+    if [ "$TTS_READY" -eq 1 ]; then
+      tts_enabled="true"
+      edge_tts_enabled="false"
+    fi
     cat > "$config_file" <<CONFIGJSON
 {
   "agents": {
@@ -701,8 +979,13 @@ phase_generate_configs() {
       "webhook_host": "0.0.0.0",
       "webhook_port": 18790,
       "webhook_path": "/webhook/odoo",
+      "webhook_token": "${CFG_ODOO_WEBHOOK_TOKEN}",
       "allow_group_mentions": false
     }
+  },
+  "gateway": {
+    "host": "0.0.0.0",
+    "port": 18790
   },
   "providers": {
     "openai": {
@@ -735,8 +1018,21 @@ phase_generate_configs() {
             "STT_OPENAI_MODEL": "\${STT_OPENAI_MODEL}"
           }
         },
+        "local-tts": {
+          "enabled": ${tts_enabled},
+          "command": "local-tts-mcp.py",
+          "args": [],
+          "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": "${TTS_DEFAULT_VOICE}",
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1"
+          }
+        },
         "edge-tts": {
-          "enabled": true,
+          "enabled": ${edge_tts_enabled},
           "command": "edge-tts-mcp.py",
           "args": [],
           "env": {
@@ -824,6 +1120,7 @@ services:
       - ODOOCLAW_PROVIDERS_OPENAI_API_BASE=${OPENAI_API_BASE:-https://api.openai.com/v1}
       - ODOOCLAW_CHANNELS_ODOO_ENABLED=true
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0
+      - ODOOCLAW_GATEWAY_HOST=0.0.0.0
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM=${ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM:-}
@@ -836,6 +1133,7 @@ services:
     volumes:
       - odooclaw_data:/home/odooclaw/.odooclaw
       - ./odooclaw/config/config.json:/home/odooclaw/.odooclaw/config.json:ro
+      - ./odooclaw/models:/models:ro
     depends_on:
       - odoo
       - redis
@@ -929,15 +1227,26 @@ phase_post_install() {
   printf '  %b2. In Odoo, install the module:%b\n' "$BOLD" "$RESET"
   printf "     Go to Apps -> search 'OdooClaw' -> Install\n\n"
 
-  printf '  %b3. Configure the webhook in Odoo:%b\n' "$BOLD" "$RESET"
-  printf '     Go to Settings -> Technical -> Parameters -> System Parameters\n'
-  printf '     Create: %bodooclaw.webhook_url%b = %bhttp://odooclaw:18790/webhook/odoo%b\n\n' "$BOLD" "$RESET" "$BOLD" "$RESET"
+  printf '  %b3. Shared secrets:%b\n' "$BOLD" "$RESET"
+  printf '     The installer wrote the webhook and reply tokens into\n'
+  printf '     %b.docker/odoo.env%b and config.json (both sides match).\n' "$BOLD" "$RESET"
+  printf '     Nothing to type in Odoo; an explicit odooclaw.webhook_token or\n'
+  printf '     odooclaw.reply_token system parameter would override the env.\n\n' 
 
   printf '  %b4. Test in Odoo Discuss:%b\n' "$BOLD" "$RESET"
   printf '     Open a conversation and type %b@OdooClaw hello%b\n\n' "$BOLD" "$RESET"
 
+  if [ "$TTS_READY" -eq 1 ]; then
+    printf '  %b5. Voice:%b\n' "$BOLD" "$RESET"
+    printf '     Local TTS is enabled (NeuTTS Mini 1 on CPU, voice %s, no internet).\n' "$TTS_DEFAULT_VOICE"
+    printf '     Ask the bot for a voice reply: "mándame el resumen en un audio".\n\n'
+  else
+    printf '  %b5. Voice:%b\n' "$BOLD" "$RESET"
+    printf '     Local TTS was not installed; edge-tts (cloud) stays enabled.\n\n'
+  fi
+
   if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
-    printf '  %b5. Browser Extension (optional):%b\n' "$BOLD" "$RESET"
+    printf '  %b6. Browser Extension (optional):%b\n' "$BOLD" "$RESET"
     printf '     Load the extension from: %bodooclaw/browser_extension/%b\n' "$BOLD" "$RESET"
     printf '     Open extension settings and set:\n'
     printf '       URL:   http://127.0.0.1:8765\n'
@@ -978,6 +1287,7 @@ main() {
   fi
 
   phase_clone_and_copy
+  phase_tts_models
   phase_configure
   phase_generate_configs
   phase_docker_compose
