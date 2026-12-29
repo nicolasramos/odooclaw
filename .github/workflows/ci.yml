@@ -135,6 +135,14 @@ jobs:
         working-directory: odooclaw/cmd/odooclaw/internal/onboard/workspace/skills/local-tts
         run: python3 -m pytest tests/ -q
 
+      - name: Run workspace skills/whisper-stt tests
+        working-directory: odooclaw/workspace/skills/whisper-stt
+        run: python3 -m pytest tests/ -q
+
+      - name: Run generated skills/whisper-stt tests
+        working-directory: odooclaw/cmd/odooclaw/internal/onboard/workspace/skills/whisper-stt
+        run: python3 -m pytest tests/ -q
+
   workspace-divergence:
     name: workspace divergence check
     runs-on: ubuntu-latest
