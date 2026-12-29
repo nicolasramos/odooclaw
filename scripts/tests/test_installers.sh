@@ -581,12 +581,14 @@ PY
       fail "local-tts: config patch is a no-op on re-run (no new backup)" "tree changed on re-run"
     fi
 
-    # Without a ready model: local-tts disabled, edge-tts stays enabled.
+    # Without a ready model: local-tts is NOT added, edge-tts stays enabled,
+    # and the file is left byte-identical (a later run retries the download).
     scratch="$TMP_ROOT/tts-config-fallback"
     mkdir -p "$scratch"
     cat > "$scratch/config.json" <<'JSON'
 {"tools": {"mcp": {"servers": {"edge-tts": {"enabled": true, "command": "edge-tts-mcp.py", "args": []}}}}}
 JSON
+    before="$(snapshot "$scratch")"
     (
       set -u
       # shellcheck source=/dev/null
@@ -595,16 +597,49 @@ JSON
       TTS_READY=0
       patch_config_json_tts "$scratch/config.json"
     ) >/dev/null 2>&1
+    after="$(snapshot "$scratch")"
+    if [ "$before" = "$after" ]; then
+      pass "local-tts: model not ready -> config.json left untouched, edge-tts stays on"
+    else
+      fail "local-tts: model not ready -> config.json left untouched, edge-tts stays on" "tree changed"
+    fi
+
+    # Operator switched the site to edge-tts: the installer must respect it.
+    scratch="$TMP_ROOT/tts-config-switch"
+    mkdir -p "$scratch"
+    cat > "$scratch/config.json" <<'JSON'
+{
+  "tools": {
+    "mcp": {
+      "servers": {
+        "local-tts": { "enabled": false, "command": "local-tts-mcp.py", "args": [], "env": { "TTS_DEFAULT_VOICE": "carmen" } },
+        "edge-tts": { "enabled": true, "command": "edge-tts-mcp.py", "args": [] }
+      }
+    }
+  }
+}
+JSON
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      # shellcheck disable=SC2034  # read by the sourced patch_config_json_tts
+      TTS_READY=1
+      patch_config_json_tts "$scratch/config.json"
+    ) >/dev/null 2>&1
     if python3 - "$scratch/config.json" <<'PY'
 import json, sys
 servers = json.load(open(sys.argv[1], encoding="utf-8"))["tools"]["mcp"]["servers"]
-assert servers["local-tts"]["enabled"] is False
-assert servers["edge-tts"]["enabled"] is True
+assert servers["local-tts"]["enabled"] is False, "installer flipped local-tts back on"
+assert servers["edge-tts"]["enabled"] is True, "installer disabled the chosen edge-tts"
+assert servers["local-tts"]["env"]["TTS_DEFAULT_VOICE"] == "carmen", "operator voice overwritten"
+assert servers["local-tts"]["env"]["TTS_LANGUAGE"] == "es", "missing env key not filled"
+assert servers["local-tts"]["env"]["NEUTTS_TELEMETRY"] == "0"
 PY
     then
-      pass "local-tts: model not ready -> local-tts off, edge-tts stays on"
+      pass "local-tts: operator's engine choice and voice survive a re-run"
     else
-      fail "local-tts: model not ready -> local-tts off, edge-tts stays on" "unexpected server flags"
+      fail "local-tts: operator's engine choice and voice survive a re-run" "flags or env overwritten"
     fi
   else
     pass "local-tts: python3 absent, config patch assertions skipped"

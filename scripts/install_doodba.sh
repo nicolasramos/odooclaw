@@ -610,18 +610,24 @@ phase_tts_models() {
 }
 
 # patch_config_json_tts <config.json>
-# Adds the local-tts MCP server to an existing config.json (client already
-# installed) and disables edge-tts when the local model is ready.
+# Local TTS migration for an existing config.json:
+#   - local-tts absent and model ready      -> add it enabled, disable edge-tts
+#   - local-tts absent and model not ready  -> leave the file untouched (a
+#     later re-run retries the download)
+#   - local-tts already present             -> respect the operator's choice:
+#     only fill env keys that are missing, never flip an `enabled` flag. That
+#     is how a site switches between local-tts and edge-tts (or replaces the
+#     TTS server), and the installer must not undo it on the next run.
 # Writes nothing when the file already has the wanted values.
 patch_config_json_tts() {
-  local cfg="$1"
+  local cfg="$1" result
 
   if ! command -v python3 >/dev/null 2>&1; then
     warn "python3 not found: edit ${cfg} by hand to add the local-tts MCP server."
     return 0
   fi
 
-  if python3 - "$cfg" "$TTS_READY" "$TTS_DEFAULT_VOICE" <<'PY'
+  if result="$(python3 - "$cfg" "$TTS_READY" "$TTS_DEFAULT_VOICE" <<'PY'
 import json
 import shutil
 import sys
@@ -632,19 +638,38 @@ with open(path, encoding="utf-8") as fh:
     cfg = json.load(fh)
 
 servers = cfg.setdefault("tools", {}).setdefault("mcp", {}).setdefault("servers", {})
-local = servers.setdefault("local-tts", {})
-local["enabled"] = ready == "1"
-local["command"] = "local-tts-mcp.py"
-local.setdefault("args", [])
-env = local.setdefault("env", {})
-env.setdefault("PYTHONUNBUFFERED", "1")
-env["TTS_MODELS_DIR"] = "/models/neutts-mini-1"
-env["TTS_DEFAULT_VOICE"] = voice
-env.setdefault("TTS_LANGUAGE", "es")
-env["NEUTTS_TELEMETRY"] = "0"
-env["DO_NOT_TRACK"] = "1"
-if ready == "1" and isinstance(servers.get("edge-tts"), dict):
-    servers["edge-tts"]["enabled"] = False
+has_local = isinstance(servers.get("local-tts"), dict)
+
+if not has_local and ready != "1":
+    print("skipped")
+    sys.exit(0)
+
+if has_local:
+    local = servers["local-tts"]
+    env = local.setdefault("env", {})
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.setdefault("TTS_MODELS_DIR", "/models/neutts-mini-1")
+    env.setdefault("TTS_DEFAULT_VOICE", voice)
+    env.setdefault("TTS_LANGUAGE", "es")
+    env.setdefault("NEUTTS_TELEMETRY", "0")
+    env.setdefault("DO_NOT_TRACK", "1")
+else:
+    local = {
+        "enabled": True,
+        "command": "local-tts-mcp.py",
+        "args": [],
+        "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": voice,
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1",
+        },
+    }
+    servers["local-tts"] = local
+    if isinstance(servers.get("edge-tts"), dict):
+        servers["edge-tts"]["enabled"] = False
 
 rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
 with open(path, encoding="utf-8") as fh:
@@ -657,8 +682,13 @@ with open(path, "w", encoding="utf-8") as fh:
     fh.write(rendered)
 print("updated")
 PY
-  then
-    ok "config.json checked: local-tts enabled=${TTS_READY}, edge-tts disabled=$([ "$TTS_READY" -eq 1 ] && echo yes || echo no)"
+  )"; then
+    case "$result" in
+      skipped)   log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
+      unchanged) ok "config.json already carries local-tts; enabled flags untouched." ;;
+      updated)   ok "config.json: local-tts added (voice ${TTS_DEFAULT_VOICE}) and edge-tts disabled." ;;
+      *)         ok "config.json checked." ;;
+    esac
   else
     warn "Could not patch ${cfg}; add the local-tts server by hand."
   fi

@@ -153,10 +153,48 @@ service.
 
 ### Using TTS
 
-The LLM automatically uses `edge-tts-synthesize` when:
-- User asks for "voice response"
-- User asks to "read this aloud"
-- User requests audio output
+The LLM automatically calls the voice tool of the enabled TTS server when the
+user asks for "voice response", "read this aloud", or any request for audio
+output. With the default install the tool is `tts-synthesize` (`local-tts`);
+with `edge-tts` enabled it is `edge-tts-synthesize`.
+
+---
+
+## Changing the TTS engine
+
+The gateway starts every MCP server marked `"enabled": true` under
+`tools.mcp.servers` in `odooclaw/config/config.json` and exposes its tools to
+the model. There is no separate TTS setting: the engine in use is whichever
+TTS server is enabled, so a site can pick any of them.
+
+**Switch a site to the cloud voices (`edge-tts`):**
+
+1. In `odooclaw/config/config.json` set
+   `tools.mcp.servers.local-tts.enabled` to `false` and
+   `tools.mcp.servers.edge-tts.enabled` to `true`.
+2. Restart the gateway: `docker compose -f prod.yaml -f odooclaw.yaml up -d odooclaw`.
+3. Ask for a voice note again: the model now sees `edge-tts-synthesize`.
+
+**Switch back to the local engine:** the same two flags in reverse
+(`local-tts` true, `edge-tts` false).
+
+**Use a different TTS engine:** add its MCP server under `tools.mcp.servers`
+(`command`, `args`, `env`) with `"enabled": true` and disable `local-tts` and
+`edge-tts`. Any server that uploads an `ir.attachment` plus a
+`discuss.voice.metadata` and returns their ids works; the contract is
+described in `workspace/skills/local-tts/SKILL.md`.
+
+**Changing the voice** of the local engine is `TTS_DEFAULT_VOICE` inside the
+`local-tts` env block (any of the 22 built-in voices, see
+`workspace/skills/local-tts/SKILL.md`).
+
+Notes:
+
+- The installer does not undo a manual choice: once `local-tts` exists in
+  `config.json`, `install_doodba.sh` only fills missing env keys and never
+  flips an `enabled` flag. To opt out at install time use `--no-tts`.
+- Removing the `local-tts` entry from `config.json` before re-running the
+  installer makes it re-apply the default (local TTS on).
 
 ---
 
@@ -185,8 +223,9 @@ services:
        - STT_API_KEY=${STT_API_KEY}
        - STT_OPENAI_MODEL=${STT_OPENAI_MODEL:-whisper-1}
       
-      # Voice (TTS - No config needed)
-      # Edge TTS is included by default
+      # Voice (TTS): configured in config.json, not here
+      # local-tts env: TTS_DEFAULT_VOICE, TTS_LANGUAGE, TTS_MODELS_DIR,
+      # TTS_THREADS, TTS_SEED, TTS_MAX_CHARS, NEUTTS_TELEMETRY=0
 ```
 
 ### MCP Servers
@@ -212,8 +251,21 @@ Both voice skills are configured in `config.json`:
             "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
           }
         },
-        "edge-tts": {
+        "local-tts": {
           "enabled": true,
+          "command": "local-tts-mcp.py",
+          "args": [],
+          "env": {
+            "PYTHONUNBUFFERED": "1",
+            "TTS_MODELS_DIR": "/models/neutts-mini-1",
+            "TTS_DEFAULT_VOICE": "lucia",
+            "TTS_LANGUAGE": "es",
+            "NEUTTS_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1"
+          }
+        },
+        "edge-tts": {
+          "enabled": false,
           "command": "edge-tts-mcp.py",
           "args": [],
           "env": {
@@ -244,7 +296,7 @@ The AI agent automatically:
 The AI agent automatically:
 
 1. Detects user wants voice output
-2. Calls `edge-tts-synthesize` with text and optional voice
+2. Calls the enabled TTS tool: `tts-synthesize` (local) or `edge-tts-synthesize` (cloud)
 3. Gets back `attachment_id` and `voice_metadata_id`
 4. Uses `odoo-mcp` tools to post the message with attachments:
 
@@ -281,9 +333,24 @@ The AI agent automatically:
 
 ### TTS Issues
 
+**`local-tts`: "TTS failed: missing GGUF file(s)"**
+- The weights volume is empty: check `odooclaw/models/neutts-mini-1/` has
+  `neutts-backbone-q8_0.gguf` and `neutts-decoder-q8_0.gguf` (~76 MB).
+- Re-run `install_doodba.sh` (the download is retried) or download the files
+  from https://huggingface.co/nicolasramos/odooclaw-tts-mini-1.
+
+**`local-tts`: "TTS failed: ffmpeg failed"**
+- The gateway image ships ffmpeg; rebuild it: `docker compose ... build odooclaw`.
+
+**`local-tts`: unknown voice**
+- Call `tts-list-voices`; the es voices are `lucia` (default), `carmen`,
+  `diego`. English: `amelia`, `oscar`.
+
 **"edge-tts not found"**
 - Rebuild Docker container with updated Dockerfile
 - Verify `edge-tts` is in pip install
+- `edge-tts` is disabled by default; enable it in `config.json` (see
+  "Changing the TTS engine")
 
 **Voice not playing in Odoo**
 - Ensure `voice_ids` is included in message_post
@@ -297,8 +364,11 @@ The AI agent automatically:
 |------|----------|
 | STT MCP command | `whisper-stt-mcp.py` (PATH) |
 | STT Skill Doc | `workspace/skills/whisper-stt/SKILL.md` |
-| TTS MCP command | `edge-tts-mcp.py` (PATH) |
-| TTS Skill Doc | `workspace/skills/edge-tts/SKILL.md` |
+| TTS MCP command (local) | `local-tts-mcp.py` (PATH) |
+| TTS Skill Doc (local) | `workspace/skills/local-tts/SKILL.md` |
+| TTS model files | `odooclaw/models/neutts-mini-1/` on the host, `/models/neutts-mini-1` in the container |
+| TTS MCP command (cloud) | `edge-tts-mcp.py` (PATH) |
+| TTS Skill Doc (cloud) | `workspace/skills/edge-tts/SKILL.md` |
 | Odoo Module | `odoo/custom/src/private/mail_bot_odooclaw/` |
 | Dockerfile | `docker/Dockerfile` |
 | Config | `config/config.json` |
