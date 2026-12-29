@@ -588,7 +588,6 @@ PY
     cat > "$scratch/config.json" <<'JSON'
 {"tools": {"mcp": {"servers": {"edge-tts": {"enabled": true, "command": "edge-tts-mcp.py", "args": []}}}}}
 JSON
-    before="$(snapshot "$scratch")"
     (
       set -u
       # shellcheck source=/dev/null
@@ -597,11 +596,18 @@ JSON
       TTS_READY=0
       patch_config_json_tts "$scratch/config.json"
     ) >/dev/null 2>&1
-    after="$(snapshot "$scratch")"
-    if [ "$before" = "$after" ]; then
-      pass "local-tts: model not ready -> config.json left untouched, edge-tts stays on"
+    if python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+servers = cfg["tools"]["mcp"]["servers"]
+assert "local-tts" not in servers, "local-tts added without a ready model"
+assert servers["edge-tts"]["enabled"] is True, "edge-tts disabled without a ready model"
+assert cfg["gateway"]["host"] == "0.0.0.0", "gateway.host not opened for the Odoo webhook"
+PY
+    then
+      pass "local-tts: model not ready -> no local-tts, edge-tts stays on, gateway opened"
     else
-      fail "local-tts: model not ready -> config.json left untouched, edge-tts stays on" "tree changed"
+      fail "local-tts: model not ready -> no local-tts, edge-tts stays on, gateway opened" "unexpected config"
     fi
 
     # Operator switched the site to edge-tts: the installer must respect it.
@@ -635,6 +641,7 @@ assert servers["edge-tts"]["enabled"] is True, "installer disabled the chosen ed
 assert servers["local-tts"]["env"]["TTS_DEFAULT_VOICE"] == "carmen", "operator voice overwritten"
 assert servers["local-tts"]["env"]["TTS_LANGUAGE"] == "es", "missing env key not filled"
 assert servers["local-tts"]["env"]["NEUTTS_TELEMETRY"] == "0"
+assert json.load(open(sys.argv[1], encoding="utf-8"))["gateway"]["host"] == "0.0.0.0"
 PY
     then
       pass "local-tts: operator's engine choice and voice survive a re-run"

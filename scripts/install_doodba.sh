@@ -19,7 +19,7 @@
 set -euo pipefail
 
 # -- Constants ---------------------------------------------------------------
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.3.1"
 readonly SCRIPT_VERSION
 readonly ODOOCLAW_REPO="https://github.com/nicolasramos/odooclaw"
 # The Odoo modules live in their own repository since their extraction out of
@@ -637,11 +637,32 @@ path, ready, voice = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(path, encoding="utf-8") as fh:
     cfg = json.load(fh)
 
+# The gateway HTTP server binds gateway.host (default 127.0.0.1). In the
+# container the Odoo side has to reach the webhook, so loopback would make
+# Odoo's POST /webhook/odoo fail with "connection refused".
+gateway = cfg.get("gateway")
+if not isinstance(gateway, dict):
+    gateway = {}
+    cfg["gateway"] = gateway
+if str(gateway.get("host", "") or "").strip() in ("", "127.0.0.1", "localhost"):
+    gateway["host"] = "0.0.0.0"
+gateway.setdefault("port", 18790)
+gateway_fixed = gateway.get("host") == "0.0.0.0"
+
 servers = cfg.setdefault("tools", {}).setdefault("mcp", {}).setdefault("servers", {})
 has_local = isinstance(servers.get("local-tts"), dict)
 
 if not has_local and ready != "1":
-    print("skipped")
+    rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    with open(path, encoding="utf-8") as fh:
+        current = fh.read()
+    if rendered == current:
+        print("skipped")
+        sys.exit(0)
+    shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(rendered)
+    print("updated:gateway")
     sys.exit(0)
 
 if has_local:
@@ -653,6 +674,7 @@ if has_local:
     env.setdefault("TTS_LANGUAGE", "es")
     env.setdefault("NEUTTS_TELEMETRY", "0")
     env.setdefault("DO_NOT_TRACK", "1")
+    action = "unchanged"
 else:
     local = {
         "enabled": True,
@@ -670,6 +692,7 @@ else:
     servers["local-tts"] = local
     if isinstance(servers.get("edge-tts"), dict):
         servers["edge-tts"]["enabled"] = False
+    action = "updated:local-tts"
 
 rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
 with open(path, encoding="utf-8") as fh:
@@ -680,14 +703,15 @@ if rendered == current:
 shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
 with open(path, "w", encoding="utf-8") as fh:
     fh.write(rendered)
-print("updated")
+print(action)
 PY
   )"; then
     case "$result" in
-      skipped)   log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
-      unchanged) ok "config.json already carries local-tts; enabled flags untouched." ;;
-      updated)   ok "config.json: local-tts added (voice ${TTS_DEFAULT_VOICE}) and edge-tts disabled." ;;
-      *)         ok "config.json checked." ;;
+      skipped)         log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
+      unchanged)       ok "config.json already carries local-tts; enabled flags untouched." ;;
+      updated:gateway) ok "config.json: gateway.host set to 0.0.0.0 so Odoo can reach the webhook." ;;
+      updated:local-tts) ok "config.json: local-tts added (voice ${TTS_DEFAULT_VOICE}) and edge-tts disabled." ;;
+      *)               ok "config.json checked." ;;
     esac
   else
     warn "Could not patch ${cfg}; add the local-tts server by hand."
@@ -835,6 +859,7 @@ phase_generate_configs() {
     echo "ODOOCLAW_PROVIDERS_OPENAI_API_BASE=\${OPENAI_API_BASE}"
     echo "ODOOCLAW_CHANNELS_ODOO_ENABLED=true"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0"
+    echo "ODOOCLAW_GATEWAY_HOST=0.0.0.0"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790"
     echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo"
     echo "ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM="
@@ -882,6 +907,10 @@ phase_generate_configs() {
       "webhook_path": "/webhook/odoo",
       "allow_group_mentions": false
     }
+  },
+  "gateway": {
+    "host": "0.0.0.0",
+    "port": 18790
   },
   "providers": {
     "openai": {
@@ -1016,6 +1045,7 @@ services:
       - ODOOCLAW_PROVIDERS_OPENAI_API_BASE=${OPENAI_API_BASE:-https://api.openai.com/v1}
       - ODOOCLAW_CHANNELS_ODOO_ENABLED=true
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_HOST=0.0.0.0
+      - ODOOCLAW_GATEWAY_HOST=0.0.0.0
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PORT=18790
       - ODOOCLAW_CHANNELS_ODOO_WEBHOOK_PATH=/webhook/odoo
       - ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM=${ODOOCLAW_CHANNELS_ODOO_ALLOW_FROM:-}
