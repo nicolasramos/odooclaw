@@ -283,7 +283,7 @@ if $OCR_READY && [ -f "$OCR_SERVER" ]; then
             "PYTHONUNBUFFERED": "1",
             "OCR_MODE": "auto",
             "OCR_RAPIDOCR_TIER": "tiny",
-            "OCR_MAX_PAGES": "4",
+            "OCR_MAX_PAGES": "10",
             "OCR_IMAGE_DPI": "170",
             "VISION_API_BASE": "$VISION_BASE",
             "VISION_MODEL": "$VISION_ID",

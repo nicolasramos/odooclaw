@@ -120,7 +120,7 @@ class OdooOCRSkill:
 
         self.ocr_api_base = os.environ.get("OCR_API_BASE", "").rstrip("/")
         self.ocr_timeout = float(os.environ.get("OCR_TIMEOUT_SECONDS", "240"))
-        self.ocr_max_pages = int(os.environ.get("OCR_MAX_PAGES", "4"))
+        self.ocr_max_pages = int(os.environ.get("OCR_MAX_PAGES", "10"))
         self.ocr_image_dpi = int(os.environ.get("OCR_IMAGE_DPI", "170"))
 
         self.session = None

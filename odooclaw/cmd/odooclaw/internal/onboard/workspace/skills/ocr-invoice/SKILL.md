@@ -35,7 +35,7 @@ scratch file, all in one call.
 ```json
 {
   "attachment_id": 1234,
-  "max_pages": 4,
+  "max_pages": 10,
   "include_text": true,
   "sender_id": 7,
   "company_id": 3,
@@ -43,7 +43,9 @@ scratch file, all in one call.
 }
 ```
 
-- `max_pages`: PDF pages to read (default `OCR_MAX_PAGES`, capped at 20).
+- `max_pages`: PDF pages to read (default `OCR_MAX_PAGES`, 10, capped at 20).
+  An invoice usually spans 1-3 pages and can reach 10; pages are read in order
+  up to the cap so totals on page 5 still close the arithmetic.
 - `include_text=false`: return the structured fields without the whole text.
 - Works on PDFs, images and plain text. Audio goes to `whisper-stt`, not here.
 - `review_required` is true when the numbers did not validate: the text is
@@ -168,7 +170,7 @@ Optional:
   `medium` (~139 MB); all Apache-2.0 and CPU only
 - `OCR_API_BASE` (if an external `/v1/ocr/invoice` endpoint exists)
 - `OCR_TIMEOUT_SECONDS` (default: `240`)
-- `OCR_MAX_PAGES` (default: `4`)
+- `OCR_MAX_PAGES` (default: `10`)
 - `OCR_IMAGE_DPI` (default: `170`)
 - `OCR_READ_TIMEOUT_SECONDS` (default: `120`): budget for one `read_document` call
 - `OCR_READ_WORKDIR`: parent directory for the scratch file (default: system temp)

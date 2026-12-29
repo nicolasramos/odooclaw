@@ -42,7 +42,7 @@ class OCRConfig:
 
     # OCR quality
     dpi: int = 96
-    max_pages: int = 4
+    max_pages: int = 10
     ocr_timeout: int = 1500
     llm_timeout: int = 240
 
@@ -81,7 +81,7 @@ def _chat(base_url, model, api_key, messages, max_tokens, timeout, disable_think
 # --------------------------------------------------------------------------
 # Layer 1 — Vision. MODEL-AGNOSTIC: any VLM that reads images.
 # --------------------------------------------------------------------------
-def pdf_to_images(pdf_path, dpi=96, max_pages=4):
+def pdf_to_images(pdf_path, dpi=96, max_pages=10):
     import fitz  # PyMuPDF
     doc = fitz.open(pdf_path)
     mat = fitz.Matrix(dpi / 72, dpi / 72)
@@ -334,6 +334,55 @@ def _parse_invoice_number(text):
         if m:
             return m.group(1).strip(" :#")
     return None
+
+
+def invoice_numbers_in_text(text):
+    """Distinct invoice numbers stated as headers in the document.
+
+    Only line-anchored labels with a separator count ("FACTURA: 202509117",
+    "FACTURA N.: 202504876", "INVOICE # 88"): a bare 'FACTURA' column heading
+    followed by the vendor's postcode on the next line, or a per-row
+    'FACTURA N.:' inside a summary, must not look like another invoice.
+    """
+    pattern = re.compile(
+        r"(?im)^\s*(?:factura|invoice|fra)\s*(?:n[°ºo.]*\s*)?[:#]\s*"
+        r"([A-Z0-9][A-Z0-9/\-]{3,20})\s*$"
+    )
+    found = []
+    for m in pattern.finditer(text or ""):
+        number = m.group(1).strip(" :#")
+        if not any(ch.isdigit() for ch in number):
+            continue
+        if number.upper() not in [f.upper() for f in found]:
+            found.append(number)
+    return found
+
+
+def multi_invoice_issue(text):
+    """Return (issue, numbers) when the document holds more than one invoice."""
+    numbers = invoice_numbers_in_text(text)
+    if len(numbers) > 1:
+        return (
+            "document contains "
+            f"{len(numbers)} invoices ({', '.join(numbers)}): split it before booking",
+            numbers,
+        )
+    return None, numbers
+
+
+def _apply_multi_invoice_issue(text, ok, issues):
+    """Explain a failed validation: the numbers came from several invoices.
+
+    It never turns a valid invoice into a review case. The arithmetic check
+    is what catches a document holding two invoices (their bases get summed
+    against one total); this only names the cause so the intake can say why.
+    """
+    if ok:
+        return ok, issues
+    issue, _numbers = multi_invoice_issue(text)
+    if issue and issue not in issues:
+        issues.append(issue)
+    return ok, issues
 
 
 _MONEY_TOKEN = re.compile(
@@ -970,6 +1019,7 @@ def run_pipeline_from_text(text, cfg: OCRConfig = None):
     header = layer3_header(cfg, text)
     # Layer 4: validation + Odoo rules.
     ok, issues, merged = layer4_validate(header, fiscal)
+    ok, issues = _apply_multi_invoice_issue(text, ok, issues)
     merged["_ok"] = ok
     merged["_issues"] = issues
     merged["_raw_text"] = text[:2000]
@@ -1024,6 +1074,7 @@ def run_pipeline(pdf_path, cfg: OCRConfig = None):
 
     # Layer 4: validation
     ok, issues, merged = layer4_validate(header, fiscal)
+    ok, issues = _apply_multi_invoice_issue(fiscal_text, ok, issues)
     merged["_ok"] = ok
     merged["_issues"] = issues
     merged["_raw_text"] = (fiscal_text + "\n---HEADER---\n" + header_text)[:2000]

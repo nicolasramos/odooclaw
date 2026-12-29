@@ -37,7 +37,7 @@ MAX_TEXT_CHARS = 20_000
 PDF_TEXT_MIN_CHARS = 40
 
 # Same default the pipeline uses for its own PDF rendering.
-DEFAULT_MAX_PAGES = 4
+DEFAULT_MAX_PAGES = 10
 DEFAULT_DPI = 150
 
 PDF_MAGIC = b"%PDF-"

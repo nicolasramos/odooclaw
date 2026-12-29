@@ -193,7 +193,7 @@ def _run_engine(engine, image_path):
     return result or []
 
 
-def _pdf_to_images(pdf_data: bytes, dpi: int = 170, max_pages: int = 4):
+def _pdf_to_images(pdf_data: bytes, dpi: int = 170, max_pages: int = 10):
     """Convierte PDF a imágenes JPEG. Devuelve lista de (bytes, path)."""
     out = []
     with tempfile.TemporaryDirectory(prefix="ocr_rapid_") as workdir:
@@ -615,6 +615,11 @@ def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
         ok, issues, _merged = pipeline.layer4_validate(header, fiscal_for_validation)
     except Exception:
         return
+    if hasattr(pipeline, "multi_invoice_issue") and not ok:
+        issue, numbers = pipeline.multi_invoice_issue(all_text)
+        if issue:
+            issues = list(issues) + [issue]
+            data["invoice_numbers"] = numbers
     data["validation_ok"] = bool(ok)
     data["validation_issues"] = list(issues)
     data["_ok"] = bool(ok)
@@ -628,7 +633,7 @@ def _apply_fiscal_block(data: dict[str, Any], all_text: str) -> None:
 def extract_invoice_rapidocr(
     pdf_data: bytes,
     dpi: int = 170,
-    max_pages: int = 4,
+    max_pages: int = 10,
     known_vendors: Optional[dict[str, dict[str, str]]] = None,
     company_vats: Optional[list[str]] = None,
 ) -> dict[str, Any]:

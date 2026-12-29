@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Local PP-OCRv6 invoice OCR wired into the installer** (`ocr-invoice`, `scripts/setup-local.sh`): the installer creates `~/.odooclaw/venv-ocr` with `rapidocr` + `onnxruntime` (Apache-2.0, CPU only), copies the skill into the workspace and registers the MCP server in the gateway config (`OCR_MODE=auto`). `rapidocr_extractor.py` accepts `rapidocr` >= 3 (`txts`/`scores`/`boxes`), keeps the legacy `rapidocr_onnxruntime` path, and defaults the PP-OCRv6 tier to `tiny` (`OCR_RAPIDOCR_TIER`: ~6 MB, ~0.7 s/page, ~450 MB RSS, vs 31 MB/2-3 s/680 MB for `small`); the positional parser now reads `FACTURA:<number>` headers, day-first `FECHA` dates and totals with leader dots, and the deterministic fiscal block from `pipeline.layer2_fiscal` overrides the heuristic lines. It also runs the layer-4 validators and exposes `partner_vat`/`validation_ok`, so a scanned invoice read by RapidOCR can pass the vendor-bill gate instead of being refused for a missing flag. The Docker image installs the same engine and copies `rapidocr_extractor.py` next to the MCP script.
+- **Multi-page invoices are read whole; a PDF holding two invoices names the cause** (`ocr-invoice`):
+  the page cap default moves from 4 to 10 (`OCR_MAX_PAGES`, capped at 20) in the MCP server, the
+  text-layer reader, the RapidOCR path and the installer config, so an invoice whose totals sit
+  past page 4 still closes the arithmetic (an invoice is normally 1-3 pages and can reach 10).
+  When validation already fails, `pipeline.multi_invoice_issue` looks for line-anchored invoice
+  labels (`FACTURA: 202509117`, `FACTURA N.: ...`, `INVOICE # ...`) and, if there is more than one,
+  adds `document contains N invoices (a, b): split it before booking`; it never turns a valid
+  invoice into review. A column heading or a per-row label inside a summary is not counted.
 - **`whisper-stt` delegates reads with the module token** (`whisper-stt`): `/odooclaw/call_kw_as_user` requires the `X-OdooClaw-Token` header (module `security.authorize()`); the skill sent none, got a 401 and aborted before its direct-read fallback, so voice notes attached in Odoo chat were never transcribed. It now sends the secret from `ODOOCLAW_WEBHOOK_TOKEN`/`ODOOCLAW_REPLY_TOKEN` and treats a failed delegated read as a fallback trigger.
 
 ## [1.2.5] - 2026-12-26
