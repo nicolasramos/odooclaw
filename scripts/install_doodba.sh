@@ -19,7 +19,7 @@
 set -euo pipefail
 
 # -- Constants ---------------------------------------------------------------
-SCRIPT_VERSION="1.3.1"
+SCRIPT_VERSION="1.3.2"
 readonly SCRIPT_VERSION
 readonly ODOOCLAW_REPO="https://github.com/nicolasramos/odooclaw"
 # The Odoo modules live in their own repository since their extraction out of
@@ -627,13 +627,14 @@ patch_config_json_tts() {
     return 0
   fi
 
-  if result="$(python3 - "$cfg" "$TTS_READY" "$TTS_DEFAULT_VOICE" <<'PY'
+  if result="$(python3 - "$cfg" "$TTS_READY" "$TTS_DEFAULT_VOICE" "${CFG_ODOO_WEBHOOK_TOKEN:-}" <<'PY'
 import json
 import shutil
 import sys
 import time
 
 path, ready, voice = sys.argv[1], sys.argv[2], sys.argv[3]
+webhook_token = sys.argv[4] if len(sys.argv) > 4 else ""
 with open(path, encoding="utf-8") as fh:
     cfg = json.load(fh)
 
@@ -649,6 +650,20 @@ if str(gateway.get("host", "") or "").strip() in ("", "127.0.0.1", "localhost"):
 gateway.setdefault("port", 18790)
 gateway_fixed = gateway.get("host") == "0.0.0.0"
 
+# Odoo signs webhooks with odooclaw.webhook_token (environment fallback:
+# ODOOCLAW_WEBHOOK_TOKEN) and the gateway checks channels.odoo.webhook_token.
+odoo_channel = cfg.setdefault("channels", {}).setdefault("odoo", {})
+token_filled = False
+if webhook_token and not str(odoo_channel.get("webhook_token", "") or "").strip():
+    odoo_channel["webhook_token"] = webhook_token
+    token_filled = True
+
+reasons = []
+if gateway_fixed:
+    reasons.append("gateway")
+if token_filled:
+    reasons.append("webhook-token")
+
 servers = cfg.setdefault("tools", {}).setdefault("mcp", {}).setdefault("servers", {})
 has_local = isinstance(servers.get("local-tts"), dict)
 
@@ -662,7 +677,7 @@ if not has_local and ready != "1":
     shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(rendered)
-    print("updated:gateway")
+    print("updated:" + "+".join(reasons) if reasons else "updated")
     sys.exit(0)
 
 if has_local:
@@ -692,7 +707,7 @@ else:
     servers["local-tts"] = local
     if isinstance(servers.get("edge-tts"), dict):
         servers["edge-tts"]["enabled"] = False
-    action = "updated:local-tts"
+    action = "updated:" + "+".join(["local-tts"] + reasons)
 
 rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
 with open(path, encoding="utf-8") as fh:
@@ -703,15 +718,16 @@ if rendered == current:
 shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
 with open(path, "w", encoding="utf-8") as fh:
     fh.write(rendered)
+if action == "unchanged" and reasons:
+    action = "updated:" + "+".join(reasons)
 print(action)
 PY
   )"; then
     case "$result" in
-      skipped)         log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
-      unchanged)       ok "config.json already carries local-tts; enabled flags untouched." ;;
-      updated:gateway) ok "config.json: gateway.host set to 0.0.0.0 so Odoo can reach the webhook." ;;
-      updated:local-tts) ok "config.json: local-tts added (voice ${TTS_DEFAULT_VOICE}) and edge-tts disabled." ;;
-      *)               ok "config.json checked." ;;
+      skipped)  log "Local TTS model not ready yet: ${cfg} left untouched (re-run to retry)." ;;
+      unchanged) ok "config.json already carries local-tts and the shared secrets; enabled flags untouched." ;;
+      updated:*) ok "config.json patched (${result#updated:})." ;;
+      *)         ok "config.json checked." ;;
     esac
   else
     warn "Could not patch ${cfg}; add the local-tts server by hand."
@@ -813,7 +829,58 @@ phase_configure() {
 # ============================================================================
 # PHASE 5: Generate config files
 # ============================================================================
+# random_hex_token <bytes>: hex secret with openssl, falling back to urandom.
+random_hex_token() {
+  local bytes="${1:-24}"
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex "$bytes"
+  else
+    head -c "$bytes" /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
+# The gateway and Odoo share two secrets:
+#   ODOOCLAW_WEBHOOK_TOKEN  Odoo signs the webhook with it; the gateway checks it
+#   ODOOCLAW_REPLY_TOKEN    the gateway sends it on delegated RPC to Odoo
+# Both go to .docker/odoo.env (read by the odoo service and by odooclaw) and
+# the webhook token also goes to config.json. Re-runs keep the existing values
+# so nothing has to be re-keyed in Odoo.
+seed_odoo_tokens() {
+  local env_file=".docker/odoo.env"
+  local config_file="odooclaw/config/config.json"
+  CFG_ODOO_WEBHOOK_TOKEN=""
+  CFG_ODOO_REPLY_TOKEN=""
+
+  if [ -f "$env_file" ]; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(grep -m1 '^ODOOCLAW_WEBHOOK_TOKEN=' "$env_file" | cut -d= -f2- || true)
+    CFG_ODOO_REPLY_TOKEN=$(grep -m1 '^ODOOCLAW_REPLY_TOKEN=' "$env_file" | cut -d= -f2- || true)
+  fi
+
+  if [ -z "$CFG_ODOO_WEBHOOK_TOKEN" ] && [ -s "$config_file" ] && command -v python3 >/dev/null 2>&1; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(python3 - "$config_file" <<'PYEXTRACT'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    print((cfg.get("channels", {}).get("odoo", {}) or {}).get("webhook_token", "") or "")
+except Exception:
+    print("")
+PYEXTRACT
+)
+  fi
+
+  if [ -z "$CFG_ODOO_WEBHOOK_TOKEN" ]; then
+    CFG_ODOO_WEBHOOK_TOKEN=$(random_hex_token 24)
+  fi
+  if [ -z "$CFG_ODOO_REPLY_TOKEN" ]; then
+    CFG_ODOO_REPLY_TOKEN=$(random_hex_token 24)
+  fi
+}
+
 phase_generate_configs() {
+  seed_odoo_tokens
   separator "Phase 5/7: Generating configuration files"
 
   local env_file=".docker/odoo.env"
@@ -867,6 +934,13 @@ phase_generate_configs() {
     echo "ODOOCLAW_CHANNELS_ODOO_REASONING_CHANNEL_ID="
     echo "ODOOCLAW_REDIS_URL=redis://redis:6379/0"
     echo "ODOOCLAW_JOB_STORE=odoo"
+    echo ""
+    echo "# Shared secrets (gateway <-> Odoo). Odoo reads them when the system"
+    echo "# parameter is empty; an explicit odooclaw.webhook_token /"
+    echo "# odooclaw.reply_token in Odoo still wins."
+    echo "ODOOCLAW_WEBHOOK_TOKEN=${CFG_ODOO_WEBHOOK_TOKEN}"
+    echo "ODOOCLAW_CHANNELS_ODOO_WEBHOOK_TOKEN=${CFG_ODOO_WEBHOOK_TOKEN}"
+    echo "ODOOCLAW_REPLY_TOKEN=${CFG_ODOO_REPLY_TOKEN}"
     echo "ODOOCLAW_WORKSPACE_PATH=/home/odooclaw/.odooclaw/workspace"
     if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
       echo ""
@@ -905,6 +979,7 @@ phase_generate_configs() {
       "webhook_host": "0.0.0.0",
       "webhook_port": 18790,
       "webhook_path": "/webhook/odoo",
+      "webhook_token": "${CFG_ODOO_WEBHOOK_TOKEN}",
       "allow_group_mentions": false
     }
   },
@@ -1152,9 +1227,11 @@ phase_post_install() {
   printf '  %b2. In Odoo, install the module:%b\n' "$BOLD" "$RESET"
   printf "     Go to Apps -> search 'OdooClaw' -> Install\n\n"
 
-  printf '  %b3. Configure the webhook in Odoo:%b\n' "$BOLD" "$RESET"
-  printf '     Go to Settings -> Technical -> Parameters -> System Parameters\n'
-  printf '     Create: %bodooclaw.webhook_url%b = %bhttp://odooclaw:18790/webhook/odoo%b\n\n' "$BOLD" "$RESET" "$BOLD" "$RESET"
+  printf '  %b3. Shared secrets:%b\n' "$BOLD" "$RESET"
+  printf '     The installer wrote the webhook and reply tokens into\n'
+  printf '     %b.docker/odoo.env%b and config.json (both sides match).\n' "$BOLD" "$RESET"
+  printf '     Nothing to type in Odoo; an explicit odooclaw.webhook_token or\n'
+  printf '     odooclaw.reply_token system parameter would override the env.\n\n' 
 
   printf '  %b4. Test in Odoo Discuss:%b\n' "$BOLD" "$RESET"
   printf '     Open a conversation and type %b@OdooClaw hello%b\n\n' "$BOLD" "$RESET"
