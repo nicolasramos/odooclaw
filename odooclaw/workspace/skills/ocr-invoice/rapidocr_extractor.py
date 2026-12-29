@@ -648,9 +648,10 @@ def extract_invoice_rapidocr(
     if pages.get("isError"):
         return pages
 
-    all_text_parts = []
-    ocr_results = []
+    page_dets = []
+    page_texts = []
     for image_bytes, image_path in pages["images"]:
+        dets = []
         try:
             # El path del tempdir ya no existe al salir de _pdf_to_images:
             # escribir los bytes a un archivo propio con nombre único.
@@ -660,30 +661,47 @@ def extract_invoice_rapidocr(
             with open(tmp_img, "wb") as f:
                 f.write(image_bytes)
             try:
-                dets = _run_engine(engine, tmp_img)
+                dets = _run_engine(engine, tmp_img) or []
             finally:
                 if os.path.exists(tmp_img):
                     os.unlink(tmp_img)
-            if dets:
-                ocr_results.extend(dets)
-                for _box, text, _conf in dets:
-                    all_text_parts.append(text)
         except Exception as exc:
             log(f"RapidOCR error en página: {exc}")
+        page_dets.append(list(dets))
+        page_texts.append("\n".join(text for _box, text, _conf in dets))
 
-    all_text = "\n".join(all_text_parts)
-    if not all_text.strip():
+    if not any(t.strip() for t in page_texts):
         return {"isError": True, "content": "RapidOCR no encontró texto en el documento"}
 
-    data = parse_invoice(ocr_results, all_text)
-    data = apply_business_rules(data, raw_text=all_text, company_vats=company_vats)
-    _apply_fiscal_block(data, all_text)
+    try:
+        import pipeline as _pipeline
+
+        groups = _pipeline.split_invoice_pages(page_texts)
+    except ImportError:
+        groups = [list(range(len(page_texts)))]
+
+    def build_one(group):
+        dets = [d for i in group for d in page_dets[i]]
+        text = "\n".join(page_texts[i] for i in group)
+        data_one = parse_invoice(dets, text)
+        data_one = apply_business_rules(data_one, raw_text=text, company_vats=company_vats)
+        _apply_fiscal_block(data_one, text)
+        return data_one, text
+
+    built = [build_one(group) for group in groups]
+    data, all_text = built[0]
+    if len(built) > 1:
+        # Cada trozo es una factura con su numero y sus totales: se devuelven
+        # todas para que el intake cree una factura por cada una.
+        data["invoices"] = [one for one, _text in built]
+        data["invoice_count"] = len(built)
+    raw_text = "\n".join(text for _data, text in built)
 
     return {
         "success": True,
         "ocr_engine": "rapidocr",
         "invoice_data": data,
-        "raw_text": all_text,
+        "raw_text": raw_text,
     }
 
 

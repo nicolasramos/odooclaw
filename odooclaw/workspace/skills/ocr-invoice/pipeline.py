@@ -385,6 +385,31 @@ def _apply_multi_invoice_issue(text, ok, issues):
     return ok, issues
 
 
+def split_invoice_pages(pages):
+    """Group consecutive pages that belong to the same invoice.
+
+    A page that states its own invoice number opens a new invoice unless the
+    number is the one already open (a header repeated on page 2 of 3). Pages
+    without a number of their own (continuations, the totals sheet) stay with
+    the invoice they follow. So one invoice on four pages is ONE group and four
+    invoices on four pages are FOUR groups: page count never decides.
+    """
+    groups = []
+    current = []
+    open_numbers = set()
+    for index, page in enumerate(pages or []):
+        numbers = {n.upper() for n in invoice_numbers_in_text(page)}
+        if current and open_numbers and (numbers - open_numbers):
+            groups.append(current)
+            current = []
+            open_numbers = set()
+        current.append(index)
+        open_numbers |= numbers
+    if current:
+        groups.append(current)
+    return groups or [[]]
+
+
 _MONEY_TOKEN = re.compile(
     r"^-?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?$"  # 1.234,56 / 200,00 / 7
     r"|^-?\d+(?:[.,]\d{1,2})?$"  # 200.00 / 200
@@ -1001,18 +1026,8 @@ def classify_document_type(text, fiscal=None, cfg: OCRConfig = None):
 # --------------------------------------------------------------------------
 # Orchestrator — the 4-layer pipeline. Agnostic end to end.
 # --------------------------------------------------------------------------
-def run_pipeline_from_text(text, cfg: OCRConfig = None):
-    """Run layers 2-4 on text already extracted in the client (runonweb OCR).
-
-    Layer 1 (vision) is skipped: the browser produced the text locally, so
-    the image never has to reach a vision model. The output schema matches
-    :func:`run_pipeline` exactly, so callers do not branch on the source.
-    """
-    cfg = cfg or OCRConfig()
-    text = (text or "").strip()
-    if not text:
-        raise ValueError("run_pipeline_from_text requires non-empty text")
-
+def _run_text_layers(text, cfg, source="client-ocr"):
+    """Layers 2-4 over one invoice's text."""
     # Layer 2: fiscal block (deterministic, no model).
     fiscal = layer2_fiscal(text)
     # Layer 3: header (LLM interpretation).
@@ -1023,12 +1038,44 @@ def run_pipeline_from_text(text, cfg: OCRConfig = None):
     merged["_ok"] = ok
     merged["_issues"] = issues
     merged["_raw_text"] = text[:2000]
-    merged["_source"] = "client-ocr"
+    merged["_source"] = source
     # Document type: decided before extraction, deterministic when clear.
     classification = classify_document_type(text, fiscal=fiscal, cfg=cfg)
     merged["document_type"] = classification.type
     merged["classification_source"] = classification.source
     merged["classification_reason"] = classification.reason
+    return merged
+
+
+def run_pipeline_from_text(text, cfg: OCRConfig = None):
+    """Run layers 2-4 on text already extracted in the client (runonweb OCR).
+
+    Layer 1 (vision) is skipped: the browser produced the text locally, so
+    the image never has to reach a vision model. The output schema matches
+    :func:`run_pipeline` exactly, so callers do not branch on the source.
+
+    A document that holds several independent invoices (each page opens its
+    own invoice number) is run once per invoice: the first invoice is the
+    result and ``_invoices`` carries the rest. One invoice on several pages
+    stays one invoice.
+    """
+    cfg = cfg or OCRConfig()
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("run_pipeline_from_text requires non-empty text")
+
+    pages = text.split("\f")
+    groups = split_invoice_pages(pages)
+    if len(groups) <= 1:
+        return _run_text_layers(text, cfg)
+
+    invoices = [
+        _run_text_layers("\n".join(pages[i] for i in group).strip(), cfg)
+        for group in groups
+    ]
+    merged = dict(invoices[0])
+    merged["_invoices"] = invoices
+    merged["_invoice_count"] = len(invoices)
     return merged
 
 

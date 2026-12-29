@@ -16,10 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page cap default moves from 4 to 10 (`OCR_MAX_PAGES`, capped at 20) in the MCP server, the
   text-layer reader, the RapidOCR path and the installer config, so an invoice whose totals sit
   past page 4 still closes the arithmetic (an invoice is normally 1-3 pages and can reach 10).
-  When validation already fails, `pipeline.multi_invoice_issue` looks for line-anchored invoice
-  labels (`FACTURA: 202509117`, `FACTURA N.: ...`, `INVOICE # ...`) and, if there is more than one,
-  adds `document contains N invoices (a, b): split it before booking`; it never turns a valid
-  invoice into review. A column heading or a per-row label inside a summary is not counted.
+  **A document holding independent invoices is split per invoice**: `pipeline.split_invoice_pages` groups
+  pages by the invoice number each page opens (a page with no number of its own stays with the
+  invoice it follows), so one invoice over four pages is one invoice and four invoices on four
+  pages are four; each group goes through layers 2-4 on its own and `ocr-create-vendor-bill`
+  books one bill per invoice with the same hard gates, reporting a rejection per invoice instead
+  of blocking the rest. When a document cannot be split and its numbers do not close,
+  `pipeline.multi_invoice_issue` adds `document contains N invoices (a, b): split it before
+  booking` (line-anchored labels only: a column heading or a per-row label in a summary is not
+  counted, and a valid invoice is never turned into review).
 - **`whisper-stt` delegates reads with the module token** (`whisper-stt`): `/odooclaw/call_kw_as_user` requires the `X-OdooClaw-Token` header (module `security.authorize()`); the skill sent none, got a 401 and aborted before its direct-read fallback, so voice notes attached in Odoo chat were never transcribed. It now sends the secret from `ODOOCLAW_WEBHOOK_TOKEN`/`ODOOCLAW_REPLY_TOKEN` and treats a failed delegated read as a fallback trigger.
 
 ## [1.2.5] - 2026-12-26

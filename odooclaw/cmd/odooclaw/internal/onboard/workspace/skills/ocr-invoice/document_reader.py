@@ -112,7 +112,7 @@ def _binary(name):
     return shutil.which(name)
 
 
-def extract_pdf_text(pdf_path, *, max_pages=DEFAULT_MAX_PAGES, timeout=60, runner=None):
+def extract_pdf_text(pdf_path, *, max_pages=DEFAULT_MAX_PAGES, timeout=60, runner=None, keep_page_breaks=False):
     """Return the text layer of the first *max_pages* pages, layout preserved.
 
     ``-layout`` matters: the fiscal parser reads label/value pairs and the
@@ -153,7 +153,11 @@ def extract_pdf_text(pdf_path, *, max_pages=DEFAULT_MAX_PAGES, timeout=60, runne
         raise DocumentReaderError(f"pdftotext failed (exit {returncode}): {detail}")
 
     out = getattr(proc, "stdout", "") or ""
-    # pdftotext separates pages with a form feed; the pipeline reads one text.
+    # pdftotext separates pages with a form feed. The pipeline needs those
+    # breaks to tell one invoice on four pages from four invoices on four
+    # pages, so it asks for them; the plain text readers get one text.
+    if keep_page_breaks:
+        return out.strip()
     return out.replace("\f", "\n").strip()
 
 
@@ -271,9 +275,14 @@ def build_invoice_block(pipeline_output):
         "fiscal_found": bool(data.get("fiscal_found")),
         "is_reverse_charge": bool(data.get("is_reverse_charge")),
     }
-    # Drop fields that carry no value: an unread field must not survive as an
-    # empty string or null. Structural/validation keys are always truthy here.
-    return {k: v for k, v in block.items() if v not in (None, "")}
+    block = {k: v for k, v in block.items() if v not in (None, "")}
+    # A document holding several independent invoices carries one block each;
+    # the caller decides whether to create one bill per invoice.
+    invoices = data.get("_invoices")
+    if isinstance(invoices, list) and len(invoices) > 1:
+        block["invoices"] = [build_invoice_block(one) for one in invoices]
+        block["invoice_count"] = len(invoices)
+    return block
 
 
 def _ocr_page(ocr_image, image_bytes, mimetype):
@@ -360,15 +369,20 @@ def read_document_bytes(
     try:
         text = ""
         text_source = ""
+        pipeline_text = None
 
         if kind == "pdf":
             pdf_path = os.path.join(work, "document.pdf")
             with open(pdf_path, "wb") as handle:
                 handle.write(raw)
 
-            text = extract_pdf_text(pdf_path, max_pages=max_pages, runner=None)
+            raw_text = extract_pdf_text(
+                pdf_path, max_pages=max_pages, runner=None, keep_page_breaks=True
+            )
+            text = raw_text.replace("\f", "\n").strip()
             if has_usable_text(text):
                 text_source = "pdf_text_layer"
+                pipeline_text = raw_text
             else:
                 if ocr_image is None:
                     raise DocumentReaderError(
@@ -420,7 +434,7 @@ def read_document_bytes(
 
         if pipeline_runner is not None:
             try:
-                block = build_invoice_block(pipeline_runner(text))
+                block = build_invoice_block(pipeline_runner(pipeline_text or text))
             except Exception as exc:  # noqa: BLE001 - the text is still worth returning
                 payload.update(
                     {
