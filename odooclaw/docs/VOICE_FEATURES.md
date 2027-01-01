@@ -6,7 +6,7 @@ OdooClaw supports **voice messages** in both directions through two new MCP skil
 
 | Feature | Skill | Description |
 |---------|-------|-------------|
-| **STT** (Speech-to-Text) | `whisper-stt` | Transcribes voice notes from Odoo |
+| **STT** (Speech-to-Text) | `whisper-stt` | Transcribes voice notes from Odoo (TinyASR local engine; whisper CLI/API as fallback) |
 | **TTS** (Text-to-Speech) | `local-tts` | Generates voice responses locally on CPU (NeuTTS Mini 1, no internet) |
 | **TTS, cloud** (optional) | `edge-tts` | Microsoft Edge voices; the installer leaves it disabled |
 
@@ -50,29 +50,60 @@ When a voice message is received, the webhook includes:
 
 Provider selection is controlled with `STT_PROVIDER`:
 
-- `local`: force local Whisper CLI only
+- `local`: force local transcription only (TinyASR first, whisper CLI as fallback)
 - `openai`: force API transcription only (OpenAI or OpenAI-compatible)
 - `auto` (default): local first, fallback to API
 
-#### 1. Faster Whisper (Local - PRIORITY)
+#### 1. TinyASR (local sidecar — PRIORITY)
 
-This is the **recommended** method as it runs locally without API costs.
+The default local engine since NRA-6983: a small Rust sidecar binary
+(`odooclaw-tinyasr`, shipped inside the Docker image) statically linked against
+[tinyasr](https://github.com/dkaraush/tinyasr). It transcribes on CPU with no
+Python dependency and no API key.
 
-- **No API key required** when local is available
-- Runs locally on CPU
-- Uses "tiny" model by default for speed
-- Free, unlimited usage
+- **No API key required**; runs locally on CPU, free and unlimited
+- Spanish-first multilingual pack (`en-es-it-pt`); the language is fixed per
+  recognition (`--lang`, default `es`) — the engine never guesses
+- Model files (~35 MB) live in `/models/tinyasr` inside the container
+  (`TINYASR_MODELS_DIR` in the `whisper-stt` env; the installers download and
+  sha256-verify them)
+- Audio is converted with ffmpeg to 16 kHz mono and fed in 3-second chunks;
+  output is plain text or JSON with word timestamps (`--format json`)
+- `whisper-list-methods` reports a `tinyasr` entry (binary path, models dir,
+  missing files) so you can see why the engine is or is not available
+- Attribution: the engine [tinyasr](https://github.com/dkaraush/tinyasr) is
+  Apache-2.0; the weights (TelegramMessenger/TinyASR, Apache-2.0) were trained
+  on **YODAS v3 (CC BY 3.0)**, a corpus of Creative Commons-licensed YouTube
+  audio; the voice activity detector is Silero VAD (MIT). Full text in the
+  repository `NOTICE`
 
-```yaml
-# Add to Dockerfile (already included):
-RUN pip install faster-whisper --break-system-packages
-# Or use whisper package:
-RUN pip install whisper --break-system-packages
+```bash
+# Verify the engine and the models inside the gateway container. The stack
+# file (prod.yaml, or devel.yaml on a dev stack) defines the `odoo` service
+# that odooclaw.yaml depends on — odooclaw.yaml alone fails to load;
+# --no-deps keeps odoo/redis from starting for a one-shot check:
+docker compose -f prod.yaml -f odooclaw.yaml run --rm --no-deps odooclaw \
+  odooclaw-tinyasr --check --models-dir /models/tinyasr
 ```
 
-#### 2. Whisper API (OpenAI / OpenAI-compatible)
+The installers can skip the download (`install_doodba.sh --no-stt`,
+`setup-local.sh --skip-stt`, `install-local-ai.sh --skip-stt`); voice notes
+then keep using the whisper CLI fallback.
 
-Used when `STT_PROVIDER=openai`, or as fallback when `STT_PROVIDER=auto`.
+#### 2. Whisper CLI (local fallback)
+
+Used when TinyASR is unavailable (binary or models missing) or returns an
+empty transcript; the concrete reason is logged to the server's stderr.
+
+- **No API key required**
+- Runs locally on CPU via the `whisper` command (openai-whisper package)
+- The Docker image installs it by default; build with
+  `--build-arg INSTALL_WHISPER_FALLBACK=0` to leave it out (TinyASR only)
+
+#### 3. Whisper API (OpenAI / OpenAI-compatible)
+
+Used when `STT_PROVIDER=openai`, or as fallback when `STT_PROVIDER=auto` and
+both local engines fail.
 
 - **Requires `STT_API_KEY` or `OPENAI_API_KEY`**
 - More accurate transcription
@@ -264,6 +295,8 @@ services:
       # Voice (TTS): configured in config.json, not here
       # local-tts env: TTS_DEFAULT_VOICE, TTS_LANGUAGE, TTS_MODELS_DIR,
       # TTS_THREADS, TTS_SEED, TTS_MAX_CHARS, NEUTTS_TELEMETRY=0
+      # Voice (STT local engine): TINYASR_MODELS_DIR is set in the
+      # whisper-stt env of config.json (default /models/tinyasr)
 ```
 
 ### MCP Servers
@@ -286,7 +319,8 @@ Both voice skills are configured in `config.json`:
             "STT_PROVIDER": "${STT_PROVIDER}",
             "STT_API_BASE": "${STT_API_BASE}",
             "STT_API_KEY": "${STT_API_KEY}",
-            "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
+            "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}",
+            "TINYASR_MODELS_DIR": "/models/tinyasr"
           }
         },
         "local-tts": {
@@ -357,9 +391,13 @@ The AI agent automatically:
 
 ### STT Issues
 
-**"Faster Whisper not available"**
-- Install: `pip install faster-whisper`
-- Or set `STT_PROVIDER=openai` with API vars
+**"TinyASR not available"**
+- Run `whisper-list-methods`: the `tinyasr` entry shows the binary path,
+  `models_dir` and any missing model files
+- Verify inside the gateway container:
+  `docker compose -f prod.yaml -f odooclaw.yaml run --rm --no-deps odooclaw odooclaw-tinyasr --check --models-dir /models/tinyasr`
+- Whisper CLI fallback: install the `whisper` package (openai-whisper), or set
+  `STT_PROVIDER=openai` with API vars
 
 **"STT API key not configured"**
 - Set `STT_API_KEY` (or `OPENAI_API_KEY` fallback)

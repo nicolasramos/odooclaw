@@ -159,6 +159,25 @@ extraction. Configure it in that server's environment:
   process and inherits its environment at start.
 - Changing only the vision model does not affect chat, and vice versa.
 
+## Speech-to-text (TinyASR)
+
+Voice-note transcription is **not** a chat model either: it belongs to the
+`whisper-stt` MCP server, which since NRA-6983 uses **TinyASR** as its local
+engine. The engine is a small Rust sidecar (`odooclaw-tinyasr`, shipped inside
+the Docker image, statically linked against
+[tinyasr](https://github.com/dkaraush/tinyasr)) — not a HuggingFace checkpoint
+you serve over an OpenAI-compatible API.
+
+| Knob | Value |
+|---|---|
+| Model files | `/models/tinyasr`: `en-es-it-pt.tzf` + `silero_vad.onnx` (+ optional `tinypar.tpar`), ~35 MB total |
+| Env var | `TINYASR_MODELS_DIR` in the `whisper-stt` server env (installers write `/models/tinyasr`) |
+| Language | Fixed per recognition (`--lang`, default `es`); the multilingual pack covers en/es/it/pt and the engine never guesses |
+| Source | https://huggingface.co/TelegramMessenger/TinyASR (weights Apache-2.0, trained on YODAS 3 — see the repo `NOTICE`) |
+| Fallback | whisper CLI (local) then whisper API; `whisper-list-methods` shows the state of each |
+| Verify | `odooclaw-tinyasr --check --models-dir /models/tinyasr` |
+| Skip | `install_doodba.sh --no-stt`, `setup-local.sh --skip-stt`, `install-local-ai.sh --skip-stt` |
+
 ## Fine-tuning your own
 
 - **Tool-calling model** (light): fine-tune with [Soup](https://trysoup.dev)

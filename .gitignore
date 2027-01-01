@@ -39,3 +39,6 @@ node_modules/
 
 # Generated embedded skills (source of truth is odooclaw/workspace/)
 cmd/odooclaw/internal/onboard/workspace/
+
+# Rust sidecar build artifacts (odooclaw/cmd/tinyasr, NRA-6983)
+odooclaw/cmd/tinyasr/target/

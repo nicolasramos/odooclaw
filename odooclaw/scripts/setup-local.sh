@@ -12,6 +12,7 @@
 #   ./scripts/setup-local.sh --force      # re-download models
 #   ./scripts/setup-local.sh --skip-llama # only models + config
 #   ./scripts/setup-local.sh --skip-ocr   # skip the local OCR runtime
+#   ./scripts/setup-local.sh --skip-stt   # skip the TinyASR STT models
 #   ./scripts/setup-local.sh --dry-run    # show what would be done
 #
 set -euo pipefail
@@ -27,6 +28,15 @@ ODOOCLAW_HOME="${ODOOCLAW_HOME:-$HOME/.odooclaw}"
 MODELS_DIR="$ODOOCLAW_HOME/models"
 LLAMA_DIR="$ODOOCLAW_HOME/llama.cpp"
 CONFIG_DST="$ODOOCLAW_HOME/config.json"
+
+# Local STT (TinyASR, NRA-6983): models live under $MODELS_DIR/tinyasr unless
+# TINYASR_MODELS_DIR points elsewhere. The HF repo serves them gzip-compressed;
+# the sha256 constants below are of the UNPACKED files (validated 2027-01-01).
+TINYASR_MODELS_DIR="${TINYASR_MODELS_DIR:-$MODELS_DIR/tinyasr}"
+TINYASR_MODELS_BASE_URL="${TINYASR_MODELS_BASE_URL:-https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models}"
+TINYASR_PACK_SHA="93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"   # en-es-it-pt.tzf
+TINYASR_VAD_SHA="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"     # silero_vad.onnx
+TINYASR_PARA_SHA="0a1d94dd4580a67ba3a38946ff66681e2640bf02e411604410a12b6103896ac9"    # tinypar.tpar
 
 # Repo root (this script may also run through a pipe: no BASH_SOURCE then).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -72,6 +82,7 @@ VISION_PORT="${VISION_PORT:-8093}"  # vision / OCR
 FORCE=false
 SKIP_LLAMA=false
 SKIP_OCR=false
+SKIP_STT=false
 DRY_RUN=false
 
 for arg in "$@"; do
@@ -79,6 +90,7 @@ for arg in "$@"; do
     --force) FORCE=true ;;
     --skip-llama) SKIP_LLAMA=true ;;
     --skip-ocr) SKIP_OCR=true ;;
+    --skip-stt) SKIP_STT=true ;;
     --dry-run) DRY_RUN=true ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
@@ -106,6 +118,7 @@ if $DRY_RUN; then
     echo "  2. Download $LLAMA_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-light-1.2b-ft-mlx"
     echo "  3. Download $VISION_MODEL_MLX_REPO (MLX) -> $MODELS_DIR/odooclaw-vision-mlx"
     $SKIP_OCR || echo "  4. Install local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
+    $SKIP_STT || echo "  - Download TinyASR STT models (~35MB, sha256 checked) -> $TINYASR_MODELS_DIR"
     echo "  5. Write gateway config -> $CONFIG_DST (port $LLAMA_PORT)"
   else
     $SKIP_LLAMA || echo "  1. Build llama.cpp -> $LLAMA_DIR"
@@ -113,6 +126,7 @@ if $DRY_RUN; then
     echo "  3. Download $VISION_MODEL_REPO/$VISION_MODEL_FILE -> $MODELS_DIR"
     echo "  4. Download $VISION_MODEL_REPO/$VISION_MMPROJ_FILE -> $MODELS_DIR"
     $SKIP_OCR || echo "  5. Install local OCR runtime (rapidocr / PP-OCRv6, CPU) -> $OCR_VENV"
+    $SKIP_STT || echo "  - Download TinyASR STT models (~35MB, sha256 checked) -> $TINYASR_MODELS_DIR"
     echo "  6. Write gateway config -> $CONFIG_DST (ports $LLAMA_PORT / $VISION_PORT)"
   fi
   exit 0
@@ -209,6 +223,66 @@ else
   download "$LLAMA_MODEL_REPO"  "$LLAMA_MODEL_FILE"   "$MODELS_DIR/$LLAMA_MODEL_FILE"
   download "$VISION_MODEL_REPO" "$VISION_MODEL_FILE"  "$MODELS_DIR/$VISION_MODEL_FILE"
   download "$VISION_MODEL_REPO" "$VISION_MMPROJ_FILE" "$MODELS_DIR/$VISION_MMPROJ_FILE"
+fi
+
+# ---------------------------------------------------------------------------
+# 2b. Local STT models (TinyASR, NRA-6983)
+#     HF serves them gzip-compressed while libtinyasr loads them uncompressed:
+#     each file is downloaded to .gz.part, unpacked to .part, sha256-verified
+#     (of the UNPACKED file) and renamed atomically. Failures leave no residue.
+# ---------------------------------------------------------------------------
+stt_sha256() { # file -> sha256 hex (portable: sha256sum on Linux, shasum on macOS)
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+ensure_stt_model_file() { # gz_name name sha256_of_unpacked
+  local gz="$1" name="$2" sha="$3"
+  local dest="${TINYASR_MODELS_DIR}/${name}" actual
+  if [ -f "$dest" ] && ! $FORCE; then
+    log "Already present: $name — skipping (--force to re-download)"
+    return 0
+  fi
+  log "Downloading $gz ..."
+  if ! curl -fL --progress-bar "${TINYASR_MODELS_BASE_URL}/${gz}" -o "${dest}.gz.part"; then
+    rm -f "${dest}.gz.part"
+    die "Download failed for $gz"
+  fi
+  if ! gzip -dc "${dest}.gz.part" > "${dest}.part"; then
+    rm -f "${dest}.gz.part" "${dest}.part"
+    die "Could not unpack $gz"
+  fi
+  rm -f "${dest}.gz.part"
+  actual="$(stt_sha256 "${dest}.part")"
+  if [ "$actual" != "$sha" ]; then
+    rm -f "${dest}.part"
+    die "Checksum mismatch for $name; the file was discarded"
+  fi
+  mv "${dest}.part" "$dest"
+  log "Downloaded $name ($(du -h "$dest" | cut -f1))"
+}
+
+if $SKIP_STT; then
+  log "Skipping local STT models (--skip-stt); voice notes keep the whisper CLI fallback"
+else
+  mkdir -p "$TINYASR_MODELS_DIR"
+  ensure_stt_model_file "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$TINYASR_PACK_SHA"
+  ensure_stt_model_file "silero_vad.onnx.gz" "silero_vad.onnx" "$TINYASR_VAD_SHA"
+  ensure_stt_model_file "tinypar.tpar.gz"    "tinypar.tpar"    "$TINYASR_PARA_SHA"
+
+  TINYASR_BIN_PATH="${TINYASR_BIN:-$(command -v odooclaw-tinyasr 2>/dev/null || true)}"
+  if [ -n "$TINYASR_BIN_PATH" ] && [ -x "$TINYASR_BIN_PATH" ]; then
+    if "$TINYASR_BIN_PATH" --check --models-dir "$TINYASR_MODELS_DIR" >/dev/null 2>&1; then
+      log "TinyASR models verified (--check)"
+    else
+      warn "TinyASR --check failed — inspect $TINYASR_MODELS_DIR"
+    fi
+  else
+    log "TinyASR models ready in $TINYASR_MODELS_DIR (the odooclaw-tinyasr binary ships inside the Docker image)"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -331,6 +405,38 @@ $OCR_MCP_BLOCK
 }
 EOF
 
+# When the config carries a whisper-stt entry (kept from an earlier setup or
+# added by hand), make sure its env points TinyASR at the models downloaded
+# above. An operator-set TINYASR_MODELS_DIR is never overwritten. The fresh
+# template has no whisper-stt entry, so this is usually a no-op.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CONFIG_DST" "$TINYASR_MODELS_DIR" <<'PYEOF' || warn "Could not patch whisper-stt env in $CONFIG_DST"
+import json, sys
+
+path, models_dir = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(0)
+
+servers = cfg.get("tools", {}).get("mcp", {}).get("servers", {})
+whisper = servers.get("whisper-stt")
+if not isinstance(whisper, dict):
+    sys.exit(0)
+
+env = whisper.setdefault("env", {})
+if str(env.get("TINYASR_MODELS_DIR", "") or "").strip():
+    sys.exit(0)
+
+env["TINYASR_MODELS_DIR"] = models_dir
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(cfg, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+print(f"[odooclaw] whisper-stt env patched: TINYASR_MODELS_DIR={models_dir}")
+PYEOF
+fi
+
 # ---------------------------------------------------------------------------
 # 5. Run instructions
 # ---------------------------------------------------------------------------
@@ -352,6 +458,9 @@ Gateway config: $CONFIG_DST
 
 Local OCR (CPU, no GPU):
   $([ "$OCR_READY" = "true" ] && echo "ready — $OCR_PY (rapidocr / PP-OCRv6)" || echo "not installed — invoices fall back to the vision model")
+
+Local STT (TinyASR):
+  $([ "$SKIP_STT" = "false" ] && echo "$TINYASR_MODELS_DIR — voice notes transcribed locally in es" || echo "skipped (--skip-stt)")
 EOF
 else
   cat <<EOF
@@ -379,5 +488,8 @@ Gateway config: $CONFIG_DST
 
 Local OCR (CPU, no GPU):
   $([ "$OCR_READY" = "true" ] && echo "ready — $OCR_PY (rapidocr / PP-OCRv6)" || echo "not installed — invoices fall back to the vision model")
+
+Local STT (TinyASR):
+  $([ "$SKIP_STT" = "false" ] && echo "$TINYASR_MODELS_DIR — voice notes transcribed locally in es" || echo "skipped (--skip-stt)")
 EOF
 fi

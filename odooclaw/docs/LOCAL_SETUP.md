@@ -1,7 +1,8 @@
 # Local Setup
 
-OdooClaw runs fully local with two small models (chat/tool-calling + vision/OCR).
-This guide covers the one-shot installer for both platforms.
+OdooClaw runs fully local with two small models (chat/tool-calling + vision/OCR)
+plus the TinyASR speech-to-text models. This guide covers the one-shot installer
+for both platforms.
 
 ## Quick start
 
@@ -27,13 +28,20 @@ It detects your platform automatically:
 2. **Models** — downloads the canonical models from HuggingFace into
    `~/.odooclaw/models/` (skips existing files; `--force` re-downloads).
    - MLX models are snapshots (config + safetensors + tokenizer).
-3. **Local OCR runtime** — creates `~/.odooclaw/venv-ocr` (Python >= 3.10) and
+3. **Local STT models** — downloads the TinyASR weights (~35 MB:
+   `en-es-it-pt.tzf` + `silero_vad.onnx` + `tinypar.tpar`) into
+   `~/.odooclaw/models/tinyasr`, unpacking each gzip-compressed file and
+   verifying the sha256 of the unpacked file (idempotent; a corrupt download is
+   discarded with no residue). When the gateway config carries a `whisper-stt`
+   entry, its env gets `TINYASR_MODELS_DIR` pointing at that directory (an
+   operator-set value is never overwritten). `--skip-stt` leaves it out.
+4. **Local OCR runtime** — creates `~/.odooclaw/venv-ocr` (Python >= 3.10) and
    installs `rapidocr` + `onnxruntime` (PP-OCRv6, Apache-2.0, CPU only, ~31 MB
    of models bundled in the wheel). Copies the `ocr-invoice` skill into the
    workspace and registers it as an MCP server in the gateway config, so
    scanned invoices are read locally before any vision model. Skips on
    re-runs; `--force` upgrades it, `--skip-ocr` leaves it out.
-4. **Gateway config** — writes `~/.odooclaw/config.json` with local
+5. **Gateway config** — writes `~/.odooclaw/config.json` with local
    OpenAI-compatible endpoints:
    - Chat: `http://127.0.0.1:8082/v1` (odooclaw-local)
    - Vision: `http://127.0.0.1:8093/v1` (odooclaw-vision)
@@ -46,6 +54,7 @@ It detects your platform automatically:
 ./scripts/setup-local.sh --force       # re-download models / upgrade OCR
 ./scripts/setup-local.sh --skip-llama  # runtime only (models + OCR + config)
 ./scripts/setup-local.sh --skip-ocr    # skip the local OCR runtime
+./scripts/setup-local.sh --skip-stt    # skip the TinyASR STT models
 ./scripts/setup-local.sh --dry-run     # show what would be done
 ```
 
@@ -100,4 +109,7 @@ curl http://127.0.0.1:8093/v1/chat/completions \
   generation (21.9 vs 14.7 tok/s on N100). MTP/Engram do not apply to the
   LFM architecture.
 - Model directories and ports can be overridden with env vars:
-  `ODOOCLAW_HOME`, `LLAMA_PORT`, `VISION_PORT`.
+  `ODOOCLAW_HOME`, `LLAMA_PORT`, `VISION_PORT`, `TINYASR_MODELS_DIR`.
+- The TinyASR sidecar binary (`odooclaw-tinyasr`) ships inside the Docker
+  image; on a plain local install the models are downloaded here and the
+  whisper CLI/API remain the transcription path until you build the image.

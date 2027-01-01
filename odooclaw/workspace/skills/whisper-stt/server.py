@@ -3,6 +3,7 @@ import sys
 import os
 import json
 import base64
+import shutil
 import tempfile
 import subprocess
 import io
@@ -20,6 +21,46 @@ except ImportError:
 def log(msg):
     sys.stderr.write(f"[whisper-stt] {msg}\n")
     sys.stderr.flush()
+
+
+def _env_configured(name: str) -> str:
+    """Return the env value, or "" when unset, empty or an unexpanded placeholder.
+
+    The MCP manager copies config env entries literally (no ${VAR} expansion),
+    so a "${SOME_VAR}" value would reach the process as that literal string.
+    Treat it as unconfigured instead of using it as a path or binary name.
+    """
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return ""
+    if value.startswith("${") and value.endswith("}"):
+        return ""
+    return value
+
+
+def parse_tinyasr_output(raw):
+    """Parse the JSON stdout of the odooclaw-tinyasr sidecar.
+
+    Expected shape: {"text": str, "language": str, "words": [{"text", "start",
+    "end"}, ...], "tinyasr_version": int}. Returns a normalized dict, or None
+    when the output is not valid JSON in that shape (caller falls back).
+    """
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    text = data.get("text")
+    if not isinstance(text, str):
+        return None
+    words = data.get("words", [])
+    if not isinstance(words, list):
+        return None
+    language = data.get("language")
+    if not isinstance(language, str):
+        language = ""
+    return {"text": text, "language": language, "words": words}
 
 
 class WhisperSTT:
@@ -65,6 +106,136 @@ class WhisperSTT:
 
     def _get_stt_model(self) -> str:
         return os.environ.get("STT_OPENAI_MODEL", "whisper-1").strip() or "whisper-1"
+
+    # --- TinyASR local backend (NRA-6983) -----------------------------------
+    # Native sidecar binary (Rust, linked against libtinyasr.a): transcribes
+    # in tens of milliseconds on CPU with ~80 MB RSS, no torch required. The
+    # whisper CLI stays as a fallback until quality on real voice notes is
+    # measured (out of scope of this change: removing it).
+
+    _TINYASR_DEFAULT_BIN = "/usr/local/bin/odooclaw-tinyasr"
+    # Deterministic resolution order for the models directory (spec NRA-6983):
+    # TINYASR_MODELS_DIR env (when set and not a "${...}" placeholder) wins;
+    # otherwise the first existing candidate; otherwise the user-level default.
+    _TINYASR_MODELS_DIR_CANDIDATES = (
+        "/models/tinyasr",           # Doodba/Docker: ./odooclaw/models mounted ro
+        "/opt/odooclaw/tinyasr",     # native installs (install-local-ai.sh)
+        "~/.odooclaw/models/tinyasr",  # setup-local.sh / per-user installs
+    )
+    # Files the sidecar cannot run without; tinypar.tpar (paragraph formatting)
+    # is optional and handled by the binary itself.
+    _TINYASR_REQUIRED_FILES = ("en-es-it-pt.tzf", "silero_vad.onnx")
+
+    def _get_tinyasr_lang(self) -> str:
+        return _env_configured("TINYASR_LANG") or "es"
+
+    def _resolve_tinyasr_models_dir(self) -> str:
+        env_dir = _env_configured("TINYASR_MODELS_DIR")
+        if env_dir:
+            return os.path.expanduser(env_dir)
+        for candidate in self._TINYASR_MODELS_DIR_CANDIDATES:
+            path = os.path.expanduser(candidate)
+            if os.path.isdir(path):
+                return path
+        return os.path.expanduser(self._TINYASR_MODELS_DIR_CANDIDATES[-1])
+
+    def _tinyasr_binary(self):
+        """First executable candidate: TINYASR_BIN > PATH > fixed default."""
+        candidates = []
+        env_bin = _env_configured("TINYASR_BIN")
+        if env_bin:
+            candidates.append(env_bin)
+        found = shutil.which("odooclaw-tinyasr")
+        if found:
+            candidates.append(found)
+        candidates.append(self._TINYASR_DEFAULT_BIN)
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        return None
+
+    def _tinyasr_status(self) -> dict:
+        """Availability report used by transcribe() and whisper-list-methods."""
+        models_dir = self._resolve_tinyasr_models_dir()
+        binary = self._tinyasr_binary()
+        missing = []
+        for name in self._TINYASR_REQUIRED_FILES:
+            path = os.path.join(models_dir, name)
+            if not (os.path.isfile(path) and os.path.getsize(path) > 0):
+                missing.append(name)
+        return {
+            "available": binary is not None and not missing,
+            "binary": binary,
+            "models_dir": models_dir,
+            "missing": missing,
+        }
+
+    def _transcribe_tinyasr(self, audio_data: bytes, audio_name: str) -> dict:
+        """Run the odooclaw-tinyasr sidecar on the attachment bytes."""
+        binary = self._tinyasr_binary()
+        if not binary:
+            return {"isError": True, "content": "tinyasr binary not found"}
+        models_dir = self._resolve_tinyasr_models_dir()
+        lang = self._get_tinyasr_lang()
+
+        # Determine audio extension (same set as the whisper CLI path).
+        ext = ".mp3"
+        for candidate in (".ogg", ".wav", ".m4a", ".webm", ".mp3", ".opus"):
+            if audio_name.endswith(candidate):
+                ext = candidate
+                break
+
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
+            f.write(audio_data)
+            tmp_audio = f.name
+
+        try:
+            log(f"Running TinyASR sidecar on {tmp_audio} (lang={lang})...")
+            cmd = [
+                binary,
+                "--models-dir", models_dir,
+                "--lang", lang,
+                "--format", "json",
+                tmp_audio,
+            ]
+            try:
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=180
+                )
+            except FileNotFoundError:
+                return {
+                    "isError": True,
+                    "content": f"tinyasr binary not executable: {binary}",
+                }
+            except subprocess.TimeoutExpired:
+                return {
+                    "isError": True,
+                    "content": "tinyasr transcription timeout (180s)",
+                }
+
+            if result.returncode != 0:
+                detail = (result.stderr or "").strip() or f"exit code {result.returncode}"
+                return {"isError": True, "content": f"tinyasr failed: {detail}"}
+
+            parsed = parse_tinyasr_output(result.stdout)
+            if parsed is None:
+                return {
+                    "isError": True,
+                    "content": "tinyasr produced unparseable output",
+                }
+
+            text = parsed["text"].strip()
+            log(f"TinyASR transcription complete: {len(text)} chars")
+            return {
+                "text": text,
+                "language": parsed["language"] or lang,
+                "method": "tinyasr",
+            }
+        finally:
+            try:
+                os.unlink(tmp_audio)
+            except OSError:
+                pass
 
     def _authenticate(self):
         self._session = requests.Session()
@@ -426,6 +597,29 @@ class WhisperSTT:
             log("Using Whisper API only...")
             return self._transcribe_whisper_api(audio_data)
 
+        # TinyASR sidecar first (NRA-6983): native binary, tens of ms on CPU.
+        # Any problem (missing binary/models, failed run, empty transcript) is
+        # logged with its concrete reason and falls back to the whisper CLI.
+        status = self._tinyasr_status()
+        if status.get("available"):
+            log(
+                f"Trying TinyASR sidecar ({status.get('binary')}, "
+                f"models {status.get('models_dir')})..."
+            )
+            tiny_result = self._transcribe_tinyasr(audio_data, audio_name)
+            if not tiny_result.get("isError") and (tiny_result.get("text") or "").strip():
+                return tiny_result
+            if tiny_result.get("isError"):
+                log(f"TinyASR failed: {tiny_result.get('content')}; falling back to whisper CLI")
+            else:
+                log("TinyASR returned an empty transcript; falling back to whisper CLI")
+        else:
+            missing = ", ".join(status.get("missing") or []) or "binary not found"
+            log(
+                f"TinyASR not available ({missing}; "
+                f"models_dir={status.get('models_dir')}); falling back to whisper CLI"
+            )
+
         log("Trying local Whisper CLI...")
         result = self._transcribe_local(audio_data, audio_name)
         if not result.get("isError"):
@@ -527,12 +721,20 @@ def handle_request(request: dict) -> dict | None:
 
             provider_mode = stt_manager._get_stt_provider()
             api_available = stt_manager._is_stt_api_key_configured()
+            tinyasr_status = stt_manager._tinyasr_status()
 
             res = {
                 "content": json.dumps(
                     {
                         "provider_mode": provider_mode,
                         "methods": {
+                            "tinyasr": {
+                                "available": tinyasr_status["available"],
+                                "binary": tinyasr_status["binary"],
+                                "models_dir": tinyasr_status["models_dir"],
+                                "missing": tinyasr_status["missing"],
+                                "description": "Local TinyASR sidecar (native, no API key)",
+                            },
                             "whisper_cli_local": {
                                 "available": whisper_available,
                                 "description": "Local Whisper CLI (no API key)",
