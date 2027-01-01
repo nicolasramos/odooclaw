@@ -13,6 +13,8 @@
 #      - odooclaw-light-1.2b-ft   (chat / tool calling)  — GGUF Q4_K_M (698MB)
 #      - odooclaw-vision-450m     (invoice OCR vision)   — GGUF Q4_K_M + mmproj (219MB + 189MB)
 #      (MLX variant for Apple Silicon: odooclaw-light-1.2b-ft-mlx)
+#      Plus the TinyASR STT models (~35MB, NRA-6983) used by the whisper-stt
+#      skill for local voice-note transcription.
 #   4. Starts the servers:
 #      - llama.cpp: chat on :8085, vision on :8093
 #      - MLX: via mlx-lm serve (chat + vision endpoints)
@@ -23,6 +25,8 @@
 #   ./install-local-ai.sh --yes        # non-interactive
 #   ./install-local-ai.sh --models-dir /custom/path
 #   ./install-local-ai.sh --skip-runtime   # only download models + write config
+#   ./install-local-ai.sh --skip-stt       # skip the TinyASR STT models
+#   ./install-local-ai.sh --tinyasr-dir /custom/tinyasr
 #
 # Requirements:
 #   - Linux: cmake, g++, curl, python3
@@ -42,19 +46,33 @@ HF_REPO_VISION="nicolasramos/odooclaw-vision-450m"
 CHAT_GGUF="odooclaw-light-1.2b-ft-Q4_K_M.gguf"
 VISION_GGUF="odooclaw-vision-q6km.gguf"
 VISION_MMPROJ="mmproj-odooclaw-vision-f16.gguf"
+# TinyASR local STT (NRA-6983). The HF repo serves the files gzip-compressed;
+# libtinyasr loads them uncompressed, so each download is unpacked and the
+# sha256 of the UNPACKED file is verified (hashes validated 2027-01-01).
+TINYASR_MODELS_BASE_URL="${TINYASR_MODELS_BASE_URL:-https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models}"
+TINYASR_PACK_SHA="93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"   # en-es-it-pt.tzf
+TINYASR_VAD_SHA="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"     # silero_vad.onnx
+TINYASR_PARA_SHA="0a1d94dd4580a67ba3a38946ff66681e2640bf02e411604410a12b6103896ac9"    # tinypar.tpar
 SKIP_RUNTIME=0
+SKIP_STT=0
 ASSUME_YES=0
+TINYASR_MODELS_DIR=""
 
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) ASSUME_YES=1 ;;
     --skip-runtime) SKIP_RUNTIME=1 ;;
+    --skip-stt) SKIP_STT=1 ;;
     --models-dir=*) MODELS_DIR="${arg#*=}" ;;
+    --tinyasr-dir=*) TINYASR_MODELS_DIR="${arg#*=}" ;;
     --chat-port=*) CHAT_PORT="${arg#*=}" ;;
     --vision-port=*) VISION_PORT="${arg#*=}" ;;
     *) echo "Unknown option: $arg"; exit 1 ;;
   esac
 done
+
+# Resolved after argument parsing so --models-dir also moves the STT models.
+TINYASR_MODELS_DIR="${TINYASR_MODELS_DIR:-$MODELS_DIR/tinyasr}"
 
 # --- Detection ------------------------------------------------------------
 detect_platform() {
@@ -88,6 +106,11 @@ echo " OdooClaw Local AI Server Installer"
 echo "============================================================"
 echo " Platform detected : $PLATFORM"
 echo " Models directory : $MODELS_DIR"
+if [[ "$SKIP_STT" == "1" ]]; then
+  echo " Local STT      : skipped (--skip-stt)"
+else
+  echo " Local STT      : $TINYASR_MODELS_DIR (TinyASR)"
+fi
 echo " Chat port        : $CHAT_PORT (tool-calling model)"
 echo " Vision port      : $VISION_PORT (invoice OCR model)"
 echo ""
@@ -198,6 +221,68 @@ PY
     ;;
 esac
 
+# --- 2b. Local STT models (TinyASR, NRA-6983) ------------------------------
+# ensure_stt_model_file <gz_name> <name> <sha256_of_unpacked> <dir>
+# Downloads the gzip-compressed file, unpacks it, verifies the sha256 of the
+# UNPACKED file (what libtinyasr hashes at load time) and renames atomically.
+# Idempotent; any failure leaves no residue behind.
+ensure_stt_model_file() {
+  local gz_name="$1" name="$2" sha="$3" dir="$4"
+  local dest="${dir}/${name}" actual
+  mkdir -p "$dir"
+  if [[ -f "$dest" ]]; then
+    actual="$(sha256sum "$dest" | awk '{print $1}')"
+    if [[ "$actual" == "$sha" ]]; then
+      echo "   ✓ already present: $name"
+      return 0
+    fi
+  fi
+  echo "   downloading $gz_name ..."
+  if ! curl -sL --fail --retry 3 -o "${dest}.gz.part" "${TINYASR_MODELS_BASE_URL}/${gz_name}"; then
+    rm -f "${dest}.gz.part"
+    echo "   ERROR: failed to download $gz_name" >&2
+    return 1
+  fi
+  if ! gzip -dc "${dest}.gz.part" > "${dest}.part"; then
+    rm -f "${dest}.gz.part" "${dest}.part"
+    echo "   ERROR: could not unpack $gz_name; the file was discarded" >&2
+    return 1
+  fi
+  rm -f "${dest}.gz.part"
+  actual="$(sha256sum "${dest}.part" | awk '{print $1}')"
+  if [[ "$actual" != "$sha" ]]; then
+    rm -f "${dest}.part"
+    echo "   ERROR: checksum mismatch for $name; the file was discarded" >&2
+    return 1
+  fi
+  mv "${dest}.part" "$dest"
+  echo "   ✓ $name ($(du -h "$dest" | cut -f1))"
+}
+
+if [[ "$SKIP_STT" == "1" ]]; then
+  echo ""
+  echo "[2b] Local STT skipped (--skip-stt); voice notes keep the whisper CLI fallback."
+else
+  echo ""
+  echo "[2b] Downloading TinyASR STT models (~35MB)..."
+  ensure_stt_model_file "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$TINYASR_PACK_SHA" "$TINYASR_MODELS_DIR"
+  ensure_stt_model_file "silero_vad.onnx.gz" "silero_vad.onnx" "$TINYASR_VAD_SHA" "$TINYASR_MODELS_DIR"
+  ensure_stt_model_file "tinypar.tpar.gz"    "tinypar.tpar"    "$TINYASR_PARA_SHA" "$TINYASR_MODELS_DIR"
+
+  TINYASR_BIN_PATH="${TINYASR_BIN:-$(command -v odooclaw-tinyasr 2>/dev/null || true)}"
+  if [[ -n "$TINYASR_BIN_PATH" && -x "$TINYASR_BIN_PATH" ]]; then
+    if "$TINYASR_BIN_PATH" --check --models-dir "$TINYASR_MODELS_DIR" >/dev/null 2>&1; then
+      echo "   ✓ TinyASR models verified (--check)"
+    else
+      echo "   WARNING: TinyASR --check failed; inspect $TINYASR_MODELS_DIR" >&2
+    fi
+  else
+    echo "   NOTE: the odooclaw-tinyasr binary ships inside the Docker image;"
+    echo "         verify after building with:"
+    echo "           odooclaw-tinyasr --check --models-dir $TINYASR_MODELS_DIR"
+  fi
+fi
+
 # --- 3. Start servers -----------------------------------------------------
 echo ""
 echo "[3/4] Starting local AI servers..."
@@ -249,9 +334,10 @@ echo "[4/4] Writing gateway configuration..."
 
 CONFIG_FILE="${ODOOCLAW_CONFIG:-./config/config.json}"
 if [[ -f "$CONFIG_FILE" ]]; then
-  python3 - "$CONFIG_FILE" "$CHAT_PORT" "$VISION_PORT" <<'PY'
+  python3 - "$CONFIG_FILE" "$CHAT_PORT" "$VISION_PORT" "$TINYASR_MODELS_DIR" <<'PY'
 import json, sys
 path, chat_port, vision_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+tinyasr_dir = sys.argv[4] if len(sys.argv) > 4 else ""
 with open(path) as f:
     cfg = json.load(f)
 
@@ -277,6 +363,14 @@ if "ocr-invoice" in servers:
     env["VISION_API_BASE"] = f"http://127.0.0.1:{vision_port}/v1"
     env["VISION_MODEL"] = "odooclaw-vision"
 
+# whisper-stt MCP: point TinyASR at the local models dir (NRA-6983). An
+# operator-set value is never overwritten; a config without whisper-stt is
+# left alone.
+if tinyasr_dir and isinstance(servers.get("whisper-stt"), dict):
+    env = servers["whisper-stt"].setdefault("env", {})
+    if not str(env.get("TINYASR_MODELS_DIR", "") or "").strip():
+        env["TINYASR_MODELS_DIR"] = tinyasr_dir
+
 with open(path, "w") as f:
     json.dump(cfg, f, indent=2, ensure_ascii=False)
 print(f"   config.json updated: chat -> :{chat_port}, vision -> :{vision_port}")
@@ -292,6 +386,11 @@ echo " DONE! Local AI is installed and configured."
 echo "------------------------------------------------------------"
 echo "  Chat model   : http://127.0.0.1:${CHAT_PORT}   (odooclaw-light-1.2b-ft)"
 echo "  Vision model : http://127.0.0.1:${VISION_PORT}   (odooclaw-vision-450m)"
+if [[ "$SKIP_STT" == "1" ]]; then
+  echo "  Local STT    : skipped (--skip-stt)"
+else
+  echo "  STT models   : $TINYASR_MODELS_DIR   (TinyASR, es)"
+fi
 echo "  Logs         : $MODELS_DIR/*.log"
 echo ""
 echo "  Restart servers later:"

@@ -669,6 +669,167 @@ PY
   fi
 }
 
+# ============================================================================
+# NRA-6983 — TinyASR local STT models (installer wiring)
+# ============================================================================
+test_tinyasr_wiring() {
+  local scratch rc sha out before after
+
+  # --- ensure_stt_model_file: download the .gz, unpack it and verify the
+  # --- sha256 of the UNPACKED file (what libtinyasr actually loads).
+  scratch="$TMP_ROOT/stt-models"
+  mkdir -p "$scratch/src"
+  printf 'tinyasr-pack-bytes\n' > "$scratch/src/en-es-it-pt.tzf"
+  gzip -c "$scratch/src/en-es-it-pt.tzf" > "$scratch/src/en-es-it-pt.tzf.gz"
+  sha="$(sha256_of "$scratch/src/en-es-it-pt.tzf")"
+
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$5
+  env TINYASR_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_stt_model_file "$2" "$3" "$4" "$5"
+  ' _ "$DOODBA_SCRIPT" "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$scratch/src/en-es-it-pt.tzf" "$scratch/models/en-es-it-pt.tzf"; then
+    pass "tinyasr: model downloaded, unpacked and sha256 verified"
+  else
+    fail "tinyasr: model downloaded, unpacked and sha256 verified" "rc=$rc"
+  fi
+
+  # A file already on disk with the right hash is not downloaded again: make
+  # the source unreadable and the call must still succeed.
+  mv "$scratch/src/en-es-it-pt.tzf.gz" "$scratch/src/moved-away.gz"
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$5
+  env TINYASR_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_stt_model_file "$2" "$3" "$4" "$5"
+  ' _ "$DOODBA_SCRIPT" "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$sha" "$scratch/models" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ] && [ ! -e "$scratch/models/en-es-it-pt.tzf.part" ] && [ ! -e "$scratch/models/en-es-it-pt.tzf.gz.part" ]; then
+    pass "tinyasr: existing model with right hash is kept (no re-download)"
+  else
+    fail "tinyasr: existing model with right hash is kept (no re-download)" "rc=$rc"
+  fi
+
+  # Corrupted source: the download is discarded and nothing is left behind.
+  printf 'tampered-bytes\n' > "$scratch/src/other.tzf"
+  gzip -c "$scratch/src/other.tzf" > "$scratch/src/en-es-it-pt.tzf.gz"
+  # shellcheck disable=SC2016  # the child bash expands its own $1..$5
+  env TINYASR_MODELS_BASE_URL="file://$scratch/src" bash -c '
+    set -u
+    # shellcheck source=/dev/null
+    source "$1"
+    ensure_stt_model_file "$2" "$3" "$4" "$5"
+  ' _ "$DOODBA_SCRIPT" "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$sha" "$scratch/models-bad" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -e "$scratch/models-bad/en-es-it-pt.tzf" ] && [ ! -e "$scratch/models-bad/en-es-it-pt.tzf.part" ] && [ ! -e "$scratch/models-bad/en-es-it-pt.tzf.gz.part" ]; then
+    pass "tinyasr: checksum mismatch discards the file leaving no residue"
+  else
+    fail "tinyasr: checksum mismatch discards the file leaving no residue" "rc=$rc"
+  fi
+
+  # --- patch_config_json_stt: fills TINYASR_MODELS_DIR into the whisper-stt
+  # --- env, idempotently, respecting an operator-set value.
+  if command -v python3 >/dev/null 2>&1; then
+    scratch="$TMP_ROOT/stt-config"
+    mkdir -p "$scratch"
+    cat > "$scratch/config.json" <<'JSON'
+{
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "whisper-stt": { "enabled": true, "command": "whisper-stt-mcp.py", "args": [], "env": { "PYTHONUNBUFFERED": "1" } },
+        "edge-tts": { "enabled": true, "command": "edge-tts-mcp.py", "args": [], "env": {} }
+      }
+    }
+  }
+}
+JSON
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      patch_config_json_stt "$scratch/config.json"
+    ) >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+env = cfg["tools"]["mcp"]["servers"]["whisper-stt"]["env"]
+assert env["TINYASR_MODELS_DIR"] == "/models/tinyasr", env
+PY
+    then
+      pass "tinyasr: config.json patched with TINYASR_MODELS_DIR"
+    else
+      fail "tinyasr: config.json patched with TINYASR_MODELS_DIR" "rc=$rc"
+    fi
+
+    # Re-run with an operator-set value: it must survive untouched.
+    python3 - "$scratch/config.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+cfg = json.load(open(path, encoding="utf-8"))
+cfg["tools"]["mcp"]["servers"]["whisper-stt"]["env"]["TINYASR_MODELS_DIR"] = "/opt/custom/tinyasr"
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(cfg, fh, indent=2)
+PY
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      patch_config_json_stt "$scratch/config.json"
+    ) >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ] && python3 - "$scratch/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+env = cfg["tools"]["mcp"]["servers"]["whisper-stt"]["env"]
+assert env["TINYASR_MODELS_DIR"] == "/opt/custom/tinyasr", env
+PY
+    then
+      pass "tinyasr: operator-set TINYASR_MODELS_DIR survives a re-run"
+    else
+      fail "tinyasr: operator-set TINYASR_MODELS_DIR survives a re-run" "rc=$rc or value overwritten"
+    fi
+
+    # No whisper-stt server entry: the file is left untouched, rc 0.
+    scratch="$TMP_ROOT/stt-config-noserver"
+    mkdir -p "$scratch"
+    printf '{\n  "tools": { "mcp": { "enabled": true, "servers": {} } }\n}\n' > "$scratch/config.json"
+    before="$(cksum < "$scratch/config.json")"
+    (
+      set -u
+      # shellcheck source=/dev/null
+      source "$DOODBA_SCRIPT"
+      patch_config_json_stt "$scratch/config.json"
+    ) >/dev/null 2>&1; rc=$?
+    after="$(cksum < "$scratch/config.json")"
+    if [ "$rc" -eq 0 ] && [ "$before" = "$after" ]; then
+      pass "tinyasr: config without whisper-stt is left untouched"
+    else
+      fail "tinyasr: config without whisper-stt is left untouched" "rc=$rc"
+    fi
+  else
+    pass "tinyasr: python3 absent, config patch assertions skipped"
+  fi
+
+  # --- --dry-run announces the local STT models (and --no-stt opts out)
+  scratch="$TMP_ROOT/stt-dryrun"
+  make_fake_doodba_project "$scratch/project" "18.0" >/dev/null
+  out="$( cd "$scratch/project" && bash "$DOODBA_SCRIPT" --dry-run --yes --odoo-version 18.0 2>&1 )"
+  if printf '%s' "$out" | grep -q 'Local STT:' && printf '%s' "$out" | grep -q 'TinyASR'; then
+    pass "tinyasr: --dry-run announces local STT enabled by default"
+  else
+    fail "tinyasr: --dry-run announces local STT enabled by default" "$(printf '%s' "$out" | grep -i 'stt\|tinyasr' | head -2)"
+  fi
+  out="$( cd "$scratch/project" && bash "$DOODBA_SCRIPT" --dry-run --yes --odoo-version 18.0 --no-stt 2>&1 )"
+  rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'Local STT:      disabled'; then
+    pass "tinyasr: --no-stt disables it in --dry-run"
+  else
+    fail "tinyasr: --no-stt disables it in --dry-run" "rc=$rc"
+  fi
+}
+
 
 test_odoo_token_provisioning() {
   local scratch out webhook reply
@@ -798,6 +959,7 @@ test_dry_run_no_write "install_native" "$NATIVE_SCRIPT"
 test_negative_paths
 test_compose_include_idempotent
 test_local_tts_wiring
+test_tinyasr_wiring
 test_odoo_token_provisioning
 test_native_addons_path_idempotent
 test_native_uninstall_reverts

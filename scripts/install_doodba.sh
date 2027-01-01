@@ -50,12 +50,29 @@ readonly TTS_BACKBONE_SHA="03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829
 readonly TTS_DECODER_SHA="3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d"
 readonly TTS_CONFIG_SHA="ec547e9ac8d964987062919bbc89c9d5145ca7190f8dd7f517041ec6805ee574"
 
+# Local STT (TinyASR, NRA-6983). The upstream Hugging Face repo serves the
+# model files gzip-compressed; libtinyasr loads them UNCOMPRESSED, so the
+# installer downloads the .gz, unpacks it and verifies the sha256 of the
+# unpacked file. Hashes validated on 2027-01-01 against the files served for
+# pack version 10 (models.json). The sidecar binary itself is compiled inside
+# the Docker image (odooclaw/docker/Dockerfile), not downloaded here.
+readonly TINYASR_MODELS_BASE_URL="${TINYASR_MODELS_BASE_URL:-https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models}"
+readonly TINYASR_MODELS_SUBDIR="odooclaw/models/tinyasr"
+# Container-side path: ./odooclaw/models is mounted at /models (read-only).
+readonly TINYASR_MODELS_CONTAINER_DIR="/models/tinyasr"
+readonly TINYASR_PACK_SHA="93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"   # en-es-it-pt.tzf (en/es/it/pt)
+readonly TINYASR_VAD_SHA="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"     # silero_vad.onnx
+readonly TINYASR_PARA_SHA="0a1d94dd4580a67ba3a38946ff66681e2640bf02e411604410a12b6103896ac9"    # tinypar.tpar (optional)
+readonly STT_DEFAULT_LANG="es"
+
 # -- Runtime state (set by parse_args) ---------------------------------------
 ASSUME_YES=0
 DRY_RUN=0
 ODOO_VERSION_OVERRIDE=""
 INSTALL_TTS=1
 TTS_READY=0
+INSTALL_STT=1
+STT_READY=0
 
 # -- Color helpers -----------------------------------------------------------
 RED="" GREEN="" YELLOW="" BLUE="" BOLD="" RESET=""
@@ -98,6 +115,8 @@ Options:
                           come from the environment (see below).
   --no-tts                Skip the local TTS model (NeuTTS Mini 1, ~122 MB)
                           and leave the cloud edge-tts enabled instead.
+  --no-stt                Skip the local STT models (TinyASR, ~35 MB); voice
+                          notes keep using the whisper CLI fallback.
   --dry-run, -n           Print the installation plan and exit. Creates
                           and modifies nothing.
 
@@ -119,6 +138,9 @@ Environment variables (used with --yes):
   TTS_MODELS_BASE_URL      Alternative download base for the local TTS
                            model files                 (default: the
                            nicolasramos/odooclaw-tts-mini-1 HF repo)
+  TINYASR_MODELS_BASE_URL  Alternative download base for the TinyASR STT
+                           model files                 (default: the
+                           TelegramMessenger/TinyASR HF repo)
 
 Examples:
   bash install_doodba.sh --dry-run --odoo-version 18.0
@@ -182,6 +204,10 @@ parse_args() {
         ;;
       --no-tts)
         INSTALL_TTS=0
+        shift
+        ;;
+      --no-stt)
+        INSTALL_STT=0
         shift
         ;;
       --dry-run|-n)
@@ -442,6 +468,9 @@ phase_dry_run_plan() {
   if [ "$INSTALL_TTS" -eq 1 ]; then
     echo "    odooclaw/models/neutts-mini-1/              - local TTS model (NeuTTS Mini 1, ~122 MB, sha256 checked)"
   fi
+  if [ "$INSTALL_STT" -eq 1 ]; then
+    echo "    ${TINYASR_MODELS_SUBDIR}/                   - local STT models (TinyASR, ~35 MB, sha256 checked)"
+  fi
   echo "    odooclaw.yaml                               - compose services (odooclaw, redis)"
   echo "    .docker/odoo.env                            - backed up, OdooClaw block appended"
   echo "    devel.yaml / prod.yaml                      - 'include: odooclaw.yaml' added (backed up)"
@@ -464,6 +493,11 @@ phase_dry_run_plan() {
     echo "    Local TTS:      enabled (NeuTTS Mini 1 on CPU, voice ${TTS_DEFAULT_VOICE}; edge-tts disabled)"
   else
     echo "    Local TTS:      disabled (--no-tts; edge-tts cloud stays enabled)"
+  fi
+  if [ "$INSTALL_STT" -eq 1 ]; then
+    echo "    Local STT:      enabled (TinyASR sidecar, language ${STT_DEFAULT_LANG:-es}; whisper CLI stays as fallback)"
+  else
+    echo "    Local STT:      disabled (--no-stt; voice notes keep using the whisper CLI fallback)"
   fi
   echo ""
   printf '  %bNo files were created or modified.%b\n' "$GREEN" "$RESET"
@@ -735,6 +769,159 @@ PY
 }
 
 # ============================================================================
+# PHASE 3c: Local STT models (TinyASR)
+# ============================================================================
+
+# ensure_stt_model_file <gz_name> <name> <sha256_of_unpacked> [subdir]
+# The Hugging Face repo serves the TinyASR files gzip-compressed while
+# libtinyasr loads them uncompressed, so this downloads to <name>.gz.part,
+# unpacks via `gzip -dc` into <name>.part, verifies the sha256 of the
+# UNPACKED file (what the sidecar actually hashes at load time) and renames
+# atomically. Idempotent: a file already on disk with the right hash is kept.
+# Any failure discards every temporary file: no residue on disk.
+ensure_stt_model_file() {
+  local gz_name="$1" name="$2" sha="$3" dir="${4:-$TINYASR_MODELS_SUBDIR}"
+  local dest="${dir}/${name}"
+
+  mkdir -p "$dir"
+  if [ -f "$dest" ] && [ "$(tts_sha256 "$dest")" = "$sha" ]; then
+    log "STT model already present: ${name}"
+    return 0
+  fi
+  if ! curl -fsSL --retry 3 --connect-timeout 20 -o "${dest}.gz.part" \
+      "${TINYASR_MODELS_BASE_URL}/${gz_name}"; then
+    rm -f "${dest}.gz.part"
+    warn "Could not download ${gz_name} from ${TINYASR_MODELS_BASE_URL}"
+    return 1
+  fi
+  if ! gzip -dc "${dest}.gz.part" > "${dest}.part" 2>/dev/null; then
+    rm -f "${dest}.gz.part" "${dest}.part"
+    warn "Could not unpack ${gz_name}; the file was discarded"
+    return 1
+  fi
+  rm -f "${dest}.gz.part"
+  if [ "$(tts_sha256 "${dest}.part")" != "$sha" ]; then
+    rm -f "${dest}.part"
+    warn "Checksum mismatch for ${name}; the file was discarded"
+    return 1
+  fi
+  mv "${dest}.part" "$dest"
+  ok "STT model downloaded: ${name} ($(du -h "$dest" | cut -f1))"
+}
+
+phase_stt_models() {
+  separator "Phase 3c/7: Local STT models (TinyASR)"
+
+  if [ "$INSTALL_STT" -ne 1 ]; then
+    log "Local STT skipped (--no-stt); voice notes keep the whisper CLI fallback."
+    return 0
+  fi
+
+  local failed=0
+  ensure_stt_model_file "en-es-it-pt.tzf.gz" "en-es-it-pt.tzf" "$TINYASR_PACK_SHA" || failed=1
+  ensure_stt_model_file "silero_vad.onnx.gz" "silero_vad.onnx" "$TINYASR_VAD_SHA" || failed=1
+  ensure_stt_model_file "tinypar.tpar.gz"    "tinypar.tpar"    "$TINYASR_PARA_SHA" || failed=1
+
+  if [ "$failed" -eq 0 ]; then
+    STT_READY=1
+    ok "Local STT ready: models in ${TINYASR_MODELS_SUBDIR} (language ${STT_DEFAULT_LANG})"
+  else
+    STT_READY=0
+    warn "Local STT models incomplete; the whisper CLI stays as transcription fallback."
+    warn "Re-run the installer later to retry the download."
+  fi
+
+  stt_warmup_or_hint
+}
+
+# stt_warmup_or_hint
+# Advisory gate after the download: when the sidecar binary is reachable on
+# this host, run its --check against the models directory. The binary normally
+# ships inside the Docker image, so on a plain host this only prints the
+# container-side verification command. A failing check warns but never aborts
+# the installation.
+stt_warmup_or_hint() {
+  if [ "$STT_READY" -ne 1 ]; then
+    return 0
+  fi
+  local bin="${TINYASR_BIN:-}"
+  if [ -z "$bin" ]; then
+    bin="$(command -v odooclaw-tinyasr 2>/dev/null || true)"
+  fi
+  if [ -n "$bin" ] && [ -x "$bin" ]; then
+    log "Warming up TinyASR models (--check)..."
+    if "$bin" --check --models-dir "${TINYASR_MODELS_SUBDIR}" >/dev/null 2>&1; then
+      ok "TinyASR models verified (--check)."
+    else
+      warn "TinyASR --check failed; inspect ${TINYASR_MODELS_SUBDIR} and re-run the installer."
+    fi
+  else
+    log "TinyASR models ready in ${TINYASR_MODELS_SUBDIR} (the sidecar binary ships inside the image)."
+    echo "    After building the image, verify with:"
+    echo "      docker compose -f odooclaw.yaml run --rm odooclaw odooclaw-tinyasr --check --models-dir ${TINYASR_MODELS_CONTAINER_DIR}"
+  fi
+}
+
+# patch_config_json_stt <config.json>
+# STT wiring for an existing config.json: fills TINYASR_MODELS_DIR into the
+# whisper-stt server env when it is missing or empty. An operator-set value
+# (any non-empty string) is respected and never overwritten. A config without
+# a whisper-stt entry is left untouched (the fresh template already carries
+# the key, so this only migrates configs written before NRA-6983).
+patch_config_json_stt() {
+  local cfg="$1" result
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 not found: add \"TINYASR_MODELS_DIR\": \"${TINYASR_MODELS_CONTAINER_DIR}\" to the whisper-stt env in ${cfg} by hand."
+    return 0
+  fi
+
+  if result="$(python3 - "$cfg" "$TINYASR_MODELS_CONTAINER_DIR" <<'PY'
+import json
+import shutil
+import sys
+import time
+
+path, models_dir = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as fh:
+    cfg = json.load(fh)
+
+servers = cfg.get("tools", {}).get("mcp", {}).get("servers", {})
+whisper = servers.get("whisper-stt")
+if not isinstance(whisper, dict):
+    print("absent")
+    sys.exit(0)
+
+env = whisper.setdefault("env", {})
+if str(env.get("TINYASR_MODELS_DIR", "") or "").strip():
+    print("unchanged")
+    sys.exit(0)
+
+env["TINYASR_MODELS_DIR"] = models_dir
+rendered = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+with open(path, encoding="utf-8") as fh:
+    current = fh.read()
+if rendered == current:
+    print("unchanged")
+    sys.exit(0)
+shutil.copyfile(path, f"{path}.bak.{int(time.time())}")
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+print("updated")
+PY
+  )"; then
+    case "$result" in
+      absent)    log "config.json has no whisper-stt server entry; STT env left untouched." ;;
+      unchanged) ok "config.json whisper-stt env already carries TINYASR_MODELS_DIR; operator value untouched." ;;
+      updated)   ok "config.json patched (whisper-stt env TINYASR_MODELS_DIR=${TINYASR_MODELS_CONTAINER_DIR})." ;;
+      *)         ok "config.json checked." ;;
+    esac
+  else
+    warn "Could not patch ${cfg}; add \"TINYASR_MODELS_DIR\": \"${TINYASR_MODELS_CONTAINER_DIR}\" to the whisper-stt env by hand."
+  fi
+}
+
+# ============================================================================
 # PHASE 4: Interactive configuration
 # ============================================================================
 configure_non_interactive() {
@@ -958,6 +1145,7 @@ phase_generate_configs() {
   if [ -f "$config_file" ] && [ -s "$config_file" ]; then
     warn "Existing config.json found at ${config_file}. Keeping it."
     patch_config_json_tts "$config_file"
+    patch_config_json_stt "$config_file"
     warn "Review it manually to ensure provider/channel settings are correct."
   else
     local tts_enabled="false" edge_tts_enabled="true"
@@ -1015,7 +1203,8 @@ phase_generate_configs() {
             "STT_PROVIDER": "\${STT_PROVIDER}",
             "STT_API_BASE": "\${STT_API_BASE}",
             "STT_API_KEY": "\${STT_API_KEY}",
-            "STT_OPENAI_MODEL": "\${STT_OPENAI_MODEL}"
+            "STT_OPENAI_MODEL": "\${STT_OPENAI_MODEL}",
+            "TINYASR_MODELS_DIR": "${TINYASR_MODELS_CONTAINER_DIR}"
           }
         },
         "local-tts": {
@@ -1245,6 +1434,13 @@ phase_post_install() {
     printf '     Local TTS was not installed; edge-tts (cloud) stays enabled.\n\n'
   fi
 
+  if [ "$STT_READY" -eq 1 ]; then
+    printf '     Local STT (TinyASR) is ready: voice notes are transcribed locally\n'
+    printf '     in %s, with the whisper CLI kept as fallback.\n\n' "$STT_DEFAULT_LANG"
+  elif [ "$INSTALL_STT" -eq 1 ]; then
+    printf '     Local STT models are incomplete; re-run the installer to retry.\n\n'
+  fi
+
   if [ "$INSTALL_BROWSER_COPILOT" -eq 1 ]; then
     printf '  %b6. Browser Extension (optional):%b\n' "$BOLD" "$RESET"
     printf '     Load the extension from: %bodooclaw/browser_extension/%b\n' "$BOLD" "$RESET"
@@ -1288,6 +1484,7 @@ main() {
 
   phase_clone_and_copy
   phase_tts_models
+  phase_stt_models
   phase_configure
   phase_generate_configs
   phase_docker_compose

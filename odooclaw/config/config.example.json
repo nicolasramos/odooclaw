@@ -336,7 +336,8 @@
             "STT_PROVIDER": "${STT_PROVIDER}",
             "STT_API_BASE": "${STT_API_BASE}",
             "STT_API_KEY": "${STT_API_KEY}",
-            "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}"
+            "STT_OPENAI_MODEL": "${STT_OPENAI_MODEL}",
+            "TINYASR_MODELS_DIR": "/models/tinyasr"
           }
         },
         "local-tts": {
