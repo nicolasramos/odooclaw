@@ -828,6 +828,29 @@ PY
   else
     fail "tinyasr: --no-stt disables it in --dry-run" "rc=$rc"
   fi
+
+  # --- The post-build verification hint must be an invocable compose form.
+  # --- `docker compose -f odooclaw.yaml run --rm odooclaw ...` fails with
+  # --- `service "odooclaw" depends on undefined service "odoo"` (the odoo
+  # --- service lives in devel.yaml/prod.yaml), and --no-deps alone does NOT
+  # --- help: the validation happens at project load. Measured with a minimal
+  # --- repro: odooclaw.yaml-only -> rc 1; `-f prod.yaml` (include resolves
+  # --- odoo) + --no-deps -> rc 0 without starting the dependencies.
+  out="$(
+    set -u
+    # shellcheck source=/dev/null
+    source "$DOODBA_SCRIPT"
+    # shellcheck disable=SC2034  # read by the sourced stt_warmup_or_hint
+    STT_READY=1
+    # shellcheck disable=SC2034  # read by the sourced stt_warmup_or_hint
+    TINYASR_BIN=""
+    stt_warmup_or_hint
+  )"
+  if printf '%s' "$out" | grep -q -- '-f prod.yaml -f odooclaw.yaml run --rm --no-deps'; then
+    pass "tinyasr: post-build hint uses an invocable compose form (--no-deps + stack file)"
+  else
+    fail "tinyasr: post-build hint uses an invocable compose form (--no-deps + stack file)" "$(printf '%s' "$out" | grep -i 'docker compose' | head -1)"
+  fi
 }
 
 

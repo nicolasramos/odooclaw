@@ -245,6 +245,39 @@ struct Args {
     /// "text" (default) or "json".
     format: Option<String>,
     check: bool,
+    /// --help / -h seen: print usage and exit 0, short-circuiting everything.
+    help: bool,
+}
+
+/// Usage text printed by --help / -h (exit 0).
+fn usage() -> String {
+    "\
+odooclaw-tinyasr — local speech-to-text sidecar (OdooClaw)
+
+Usage:
+  odooclaw-tinyasr [options] <audio-file | ->   transcribe a file or stdin
+  odooclaw-tinyasr --check [--models-dir DIR]   verify engine + models, transcribe nothing
+
+Options:
+  --models-dir DIR    Models directory holding en-es-it-pt.tzf + silero_vad.onnx
+                      (+ optional tinypar.tpar). Resolution order: this flag,
+                      then $TINYASR_MODELS_DIR, /models/tinyasr,
+                      /opt/odooclaw/tinyasr, ~/.odooclaw/models/tinyasr.
+  --lang CODE         Recognition language — exactly one code (default: es;
+                      env TINYASR_LANG). tinyasr never guesses the language.
+  --threads N         Worker threads (default: min(cpu, 4); env TINYASR_THREADS).
+  --format FMT        Output format: text (default) or json. The json form
+                      includes per-word start/end timestamps.
+  --check             Verify the engine and the models and print a summary;
+                      transcribe nothing.
+  -h, --help          Print this help and exit 0.
+
+Audio is converted with ffmpeg to 16 kHz mono f32le, so any format ffmpeg
+reads works (ogg, opus, mp3, wav, m4a, webm, ...).
+
+Exit codes: 0 success, 1 runtime error, 2 usage error.
+"
+    .to_string()
 }
 
 fn next_value(argv: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
@@ -297,6 +330,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut i = 0usize;
     while i < argv.len() {
         let arg = argv[i].clone();
+        if arg == "--help" || arg == "-h" {
+            // Help short-circuits: no other flag is validated, usage + rc 0.
+            args.help = true;
+            return Ok(args);
+        }
         if let Some(value) = arg.strip_prefix("--models-dir=") {
             args.models_dir = Some(value.to_string());
         } else if arg == "--models-dir" {
@@ -593,6 +631,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if args.help {
+        print!("{}", usage());
+        return; // rc 0
+    }
     if let Err(err) = run(args) {
         eprintln!("odooclaw-tinyasr: {err}");
         std::process::exit(1);
@@ -834,6 +876,37 @@ mod tests {
 
         let argv: Vec<String> = ["--lang", "en,es"].iter().map(|s| s.to_string()).collect();
         assert!(parse_args(&argv).is_err()); // language list: tinyasr takes exactly one
+    }
+
+    // --- --help / -h (review round 2, NRA-6986 finding 4) ---------------------
+
+    #[test]
+    fn parse_args_help_flags_are_accepted() {
+        for flag in ["--help", "-h"] {
+            let argv: Vec<String> = [flag].iter().map(|s| s.to_string()).collect();
+            let args = parse_args(&argv).expect("help must parse (usage + rc 0)");
+            assert!(args.help, "{flag} must set help");
+        }
+    }
+
+    #[test]
+    fn parse_args_help_short_circuits_invalid_options() {
+        // --help wins over anything else on the command line: even a bogus
+        // --format must not turn help into a usage error.
+        let argv: Vec<String> = ["--help", "--format", "xml"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let args = parse_args(&argv).expect("--help must short-circuit validation");
+        assert!(args.help);
+    }
+
+    #[test]
+    fn usage_text_documents_every_flag() {
+        let usage = usage();
+        for needle in ["--models-dir", "--lang", "--threads", "--format", "--check", "--help"] {
+            assert!(usage.contains(needle), "usage text is missing {needle}");
+        }
     }
 
     // --- JSON output ---------------------------------------------------------

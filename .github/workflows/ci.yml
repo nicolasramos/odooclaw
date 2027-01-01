@@ -252,6 +252,8 @@ jobs:
               cd /src/odooclaw/cmd/tinyasr
               TINYASR_LIB_DIR=/tmp/tinyasr-test/release cargo test --release
               TINYASR_LIB_DIR=/tmp/tinyasr-ship/release cargo build --release
+              # Smoke: --help prints usage and exits 0 (NRA-6986 finding 4).
+              ./target/release/odooclaw-tinyasr --help >/dev/null
               # Smoke: an invalid --format must be rejected with a non-zero exit.
               if ./target/release/odooclaw-tinyasr --format xml input.wav 2>/dev/null; then
                 echo "::error::expected non-zero exit for an invalid --format"

@@ -71,10 +71,18 @@ Python dependency and no API key.
   output is plain text or JSON with word timestamps (`--format json`)
 - `whisper-list-methods` reports a `tinyasr` entry (binary path, models dir,
   missing files) so you can see why the engine is or is not available
+- Attribution: the engine [tinyasr](https://github.com/dkaraush/tinyasr) is
+  Apache-2.0; the weights (TelegramMessenger/TinyASR, Apache-2.0) were trained
+  on **YODAS v3 (CC BY 3.0)**, a corpus of Creative Commons-licensed YouTube
+  audio; the voice activity detector is Silero VAD (MIT). Full text in the
+  repository `NOTICE`
 
 ```bash
-# Verify the engine and the models inside the gateway container:
-docker compose -f odooclaw.yaml run --rm odooclaw \
+# Verify the engine and the models inside the gateway container. The stack
+# file (prod.yaml, or devel.yaml on a dev stack) defines the `odoo` service
+# that odooclaw.yaml depends on — odooclaw.yaml alone fails to load;
+# --no-deps keeps odoo/redis from starting for a one-shot check:
+docker compose -f prod.yaml -f odooclaw.yaml run --rm --no-deps odooclaw \
   odooclaw-tinyasr --check --models-dir /models/tinyasr
 ```
 
@@ -383,9 +391,13 @@ The AI agent automatically:
 
 ### STT Issues
 
-**"Faster Whisper not available"**
-- Install: `pip install faster-whisper`
-- Or set `STT_PROVIDER=openai` with API vars
+**"TinyASR not available"**
+- Run `whisper-list-methods`: the `tinyasr` entry shows the binary path,
+  `models_dir` and any missing model files
+- Verify inside the gateway container:
+  `docker compose -f prod.yaml -f odooclaw.yaml run --rm --no-deps odooclaw odooclaw-tinyasr --check --models-dir /models/tinyasr`
+- Whisper CLI fallback: install the `whisper` package (openai-whisper), or set
+  `STT_PROVIDER=openai` with API vars
 
 **"STT API key not configured"**
 - Set `STT_API_KEY` (or `OPENAI_API_KEY` fallback)

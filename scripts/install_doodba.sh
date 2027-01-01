@@ -857,8 +857,10 @@ stt_warmup_or_hint() {
     fi
   else
     log "TinyASR models ready in ${TINYASR_MODELS_SUBDIR} (the sidecar binary ships inside the image)."
-    echo "    After building the image, verify with:"
-    echo "      docker compose -f odooclaw.yaml run --rm odooclaw odooclaw-tinyasr --check --models-dir ${TINYASR_MODELS_CONTAINER_DIR}"
+    echo "    After building the image, verify with (measured rc 0; odooclaw.yaml alone fails because"
+    echo "    the 'odoo' service lives in the stack file, and --no-deps keeps odoo/redis from starting):"
+    echo "      docker compose -f prod.yaml -f odooclaw.yaml run --rm --no-deps odooclaw odooclaw-tinyasr --check --models-dir ${TINYASR_MODELS_CONTAINER_DIR}"
+    echo "    (On a dev stack, replace prod.yaml with devel.yaml.)"
   fi
 }
 
