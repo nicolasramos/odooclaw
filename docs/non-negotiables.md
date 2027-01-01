@@ -1,0 +1,27 @@
+# Non-negotiables — NRA-6983 (TinyASR local STT engine)
+
+Table of things this change must NOT get wrong. Each row carries its
+executable proof. The full battery (harness + pytest in both trees + rust
+`cargo test`) was run **3 consecutive times** with identical results:
+harness `passed=50 failed=0`, pytest `25 passed` (workspace) + `25 passed`
+(embedded), rust `test result: ok. 26 passed; 0 failed`.
+
+| # | Invariant | Executable proof | Result |
+|---|-----------|------------------|--------|
+| 1 | A corrupt or wrong-hash TinyASR download is discarded with **no residue** (`.part` / `.gz.part`) and a non-zero exit | `bash scripts/tests/test_installers.sh` → `tinyasr: checksum mismatch discards the file leaving no residue` | GREEN 3/3 |
+| 2 | Model downloads are idempotent: a file already on disk with the right sha256 is kept, never re-downloaded | harness → `tinyasr: existing model with right hash is kept (no re-download)` (source moved away, call still rc 0) | GREEN 3/3 |
+| 3 | An operator-set `TINYASR_MODELS_DIR` survives every installer re-run; a config without a `whisper-stt` entry is left byte-identical | harness → `tinyasr: operator-set TINYASR_MODELS_DIR survives a re-run` + `tinyasr: config without whisper-stt is left untouched` (cksum compare); same guard in `install-local-ai.sh` / `setup-local.sh` config patches | GREEN 3/3 |
+| 4 | `--no-stt` / `--skip-stt` skip the download and the dry-run announces `Local STT:      disabled`; by default the plan names TinyASR | harness → `tinyasr: --dry-run announces local STT enabled by default` + `tinyasr: --no-stt disables it in --dry-run`; `setup-local.sh --dry-run` prints the TinyASR line, `--skip-stt` removes it | GREEN 3/3 |
+| 5 | The skill tries tinyasr **before** the whisper CLI in local/auto mode, accepts only non-empty text, and logs the concrete fallback reason to stderr | `pytest workspace/skills/whisper-stt/tests/` (25 tests, incl. `test_tinyasr_backend.py` fallback-chain cases: success skips whisper; unavailable/failed/empty → whisper CLI + stderr log) | GREEN 3/3 |
+| 6 | Sidecar contract: models-dir resolution flag > env (non-`${...}`) > candidates; args parsing rejects bad `--format`/`--threads`/lang with commas; join tokens assemble verbatim | `cargo test --release` in `odooclaw/cmd/tinyasr` against the panic=unwind staticlib → 26 unit tests | GREEN 3/3 |
+| 7 | The models dir validation requires BOTH mandatory files (`en-es-it-pt.tzf`, `silero_vad.onnx`) non-empty and names the missing ones; optional `tinypar.tpar` absent only warns | rust tests `validate_models_dir_*` / `para_model_path_*` + `_tinyasr_status` missing-file tests in pytest | GREEN 3/3 |
+| 8 | `whisper-list-methods` reports a `tinyasr` entry (available, binary, models_dir, missing) while preserving the whisper entries | pytest `test_whisper_list_methods_*` via `handle_request` | GREEN 3/3 |
+| 9 | The shipped image contains the sidecar binary, NO Rust toolchain, and openai-whisper only behind `ARG INSTALL_WHISPER_FALLBACK` | `docker build -f odooclaw/docker/Dockerfile odooclaw` (both `=0` and default `=1`) + in-image checks: `command -v odooclaw-tinyasr`, `command -v cargo` absent, `odooclaw-tinyasr --check --models-dir /models/tinyasr` rc 0 | see delivery note (built + verified this branch) |
+| 10 | CI runs the SIDECAR's tests (not the upstream checkout's) and compiles both staticlib configurations (panic=unwind for tests, panic=abort for ship) | CI job script extracted from `ci.yml` and run locally end-to-end: `Running unittests src/main.rs (odooclaw_tinyasr-…)` → `26 passed`, ship build `Finished release`, smoke rejects `--format xml` | GREEN (sim exit 0) |
+
+Notes:
+- The harness mutation self-check (`install_doodba: mutation detected`) stays green, so the
+  suite still goes RED when a script is broken on purpose.
+- `.lessons.md` validator: the 4 violations it reports are **pre-existing on origin/main**
+  (verified by running `check_lessons.py` on `git show origin/main:.lessons.md`: same 4, same
+  lines); the 3 entries added by this change introduce none.

@@ -1,0 +1,52 @@
+OdooClaw
+Copyright (c) 2026 Nicolás Ramos and OdooClaw contributors
+
+This product includes third-party components listed below. OdooClaw itself is
+licensed under the MIT License (see LICENSE).
+
+------------------------------------------------------------------------------
+TinyASR speech-to-text stack (NRA-6983)
+------------------------------------------------------------------------------
+
+The local STT engine of OdooClaw is built on the following third-party work:
+
+1. tinyasr — Rust/C speech-to-text library and C API
+   Source:   https://github.com/dkaraush/tinyasr
+   Commit:   82df8aaa266baacd80f54f80459028dd24e55b31 (pinned; the Dockerfile
+             and CI build against this exact revision)
+   License:  Apache License 2.0
+   Use:      Statically linked (libtinyasr.a) into the odooclaw-tinyasr
+             sidecar binary compiled in odooclaw/docker/Dockerfile. The
+             sidecar source lives in odooclaw/cmd/tinyasr (MIT, this project).
+
+2. TinyASR model weights (en-es-it-pt.tzf, silero_vad.onnx, tinypar.tpar)
+   Source:   https://huggingface.co/TelegramMessenger/TinyASR
+             (models/ directory, pack version 10; upstream repository:
+             https://github.com/dkaraush/tinyasr, whose README states that
+             tinyasr — including the model files in models/ — is licensed
+             under the Apache License 2.0)
+   Dataset:  Per the upstream README, the models were trained primarily on
+             YODAS v3 (ESPnet, CC BY 3.0), a corpus of Creative
+             Commons-licensed YouTube audio; see the dataset card for
+             per-source attribution:
+             https://huggingface.co/datasets/espnet/yodas3 —
+             https://creativecommons.org/licenses/by/3.0/
+   Use:      Downloaded at install time by the installers into
+             odooclaw/models/tinyasr (Doodba) or ~/.odooclaw/models/tinyasr
+             (local), sha256-verified after unpacking.
+
+3. Silero VAD (silero_vad.onnx voice activity detector, bundled in the
+   TinyASR model pack above)
+   Source:   https://github.com/snakers4/silero-vad
+   License:  MIT License
+   Copyright (c) Silero AI / Snakers
+
+------------------------------------------------------------------------------
+Notes
+------------------------------------------------------------------------------
+
+- The whisper CLI fallback (optional, openai-whisper) is MIT-licensed and is
+  NOT installed by default when the Docker image is built with
+  INSTALL_WHISPER_FALLBACK=0.
+- ffmpeg (runtime audio conversion, GPL/LGPL depending on build flags) is a
+  system package of the base image, not bundled in this repository.
