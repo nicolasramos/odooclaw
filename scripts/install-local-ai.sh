@@ -11,7 +11,7 @@
 #   2. Installs the runtime (llama.cpp or mlx-lm)
 #   3. Downloads BOTH models from HuggingFace:
 #      - odooclaw-light-1.2b-ft   (chat / tool calling)  — GGUF Q4_K_M (698MB)
-#      - odooclaw-vision-450m     (invoice OCR vision)   — GGUF Q4_K_M + mmproj (219MB + 189MB)
+#      - odooclaw-vision          (invoice OCR vision)   — GGUF Q5_K_M + mmproj Q8_0 (639MB + 484MB)
 #      (MLX variant for Apple Silicon: odooclaw-light-1.2b-ft-mlx)
 #      Plus the TinyASR STT models (~35MB, NRA-6983) used by the whisper-stt
 #      skill for local voice-note transcription.
@@ -42,10 +42,10 @@ CTX_SIZE="${CTX_SIZE:-8192}"
 THREADS="${THREADS:-3}"   # sweet spot on 4-core CPUs (benchmarked)
 HF_REPO_CHAT="nicolasramos/odooclaw-light-1.2b-ft"
 HF_REPO_CHAT_MLX="nicolasramos/odooclaw-light-1.2b-ft-mlx"
-HF_REPO_VISION="nicolasramos/odooclaw-vision-450m"
+HF_REPO_VISION="nicolasramos/odooclaw-vision"
 CHAT_GGUF="odooclaw-light-1.2b-ft-Q4_K_M.gguf"
-VISION_GGUF="odooclaw-vision-q6km.gguf"
-VISION_MMPROJ="mmproj-odooclaw-vision-f16.gguf"
+VISION_GGUF="odooclaw-vision-Q5_K_M.gguf"
+VISION_MMPROJ="mmproj-odooclaw-vision-Q8_0.gguf"
 # TinyASR local STT (NRA-6983). The HF repo serves the files gzip-compressed;
 # libtinyasr loads them uncompressed, so each download is unpacked and the
 # sha256 of the UNPACKED file is verified (hashes validated 2027-01-01).
@@ -177,7 +177,7 @@ fi
 # --- 2. Download models ---------------------------------------------------
 echo ""
 echo "[2/4] Downloading models from HuggingFace..."
-echo "   (chat: odooclaw-light-1.2b-ft + vision: odooclaw-vision-450m)"
+echo "   (chat: odooclaw-light-1.2b-ft + vision: odooclaw-vision)"
 
 download_hf() { # $1=repo $2=filename $3=dest
   local repo="$1" file="$2" dest="$3"
@@ -385,7 +385,7 @@ echo "============================================================"
 echo " DONE! Local AI is installed and configured."
 echo "------------------------------------------------------------"
 echo "  Chat model   : http://127.0.0.1:${CHAT_PORT}   (odooclaw-light-1.2b-ft)"
-echo "  Vision model : http://127.0.0.1:${VISION_PORT}   (odooclaw-vision-450m)"
+echo "  Vision model : http://127.0.0.1:${VISION_PORT}   (odooclaw-vision)"
 if [[ "$SKIP_STT" == "1" ]]; then
   echo "  Local STT    : skipped (--skip-stt)"
 else
