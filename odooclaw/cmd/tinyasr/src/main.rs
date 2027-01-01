@@ -489,6 +489,15 @@ fn spawn_ffmpeg(input: Option<&str>) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("could not start ffmpeg (is it installed?): {e}"))
 }
 
+/// Best-effort cleanup of an ffmpeg child on error paths: kill it if still
+/// running, then wait() so the PID is reaped. Prevents both an orphan (the
+/// child outliving the sidecar) and a zombie (NRA-6987 security observation).
+/// Idempotent: calling it after a successful wait() is harmless.
+fn reap_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn transcribe(models: *mut TinyAsrModels, lang: &str, input: Option<&str>) -> Result<Vec<Word>, String> {
     let lang_c = cstring(lang);
     let mut err = [0 as c_char; ERR_BUF];
@@ -508,6 +517,17 @@ fn transcribe(models: *mut TinyAsrModels, lang: &str, input: Option<&str>) -> Re
 
 fn transcribe_inner(file: *mut TinyAsrFile, input: Option<&str>) -> Result<Vec<Word>, String> {
     let mut child = spawn_ffmpeg(input)?;
+    let result = decode_and_recognize(file, &mut child);
+    if result.is_err() {
+        // Error path: make sure ffmpeg is killed and reaped so it neither
+        // outlives the sidecar (orphan) nor lingers as a zombie. On success
+        // decode_and_recognize already waited for it; reap_child is idempotent.
+        reap_child(&mut child);
+    }
+    result
+}
+
+fn decode_and_recognize(file: *mut TinyAsrFile, child: &mut Child) -> Result<Vec<Word>, String> {
     let mut pcm = child.stdout.take().ok_or("ffmpeg produced no stdout")?;
     let mut words = Vec::new();
 
@@ -907,6 +927,31 @@ mod tests {
         for needle in ["--models-dir", "--lang", "--threads", "--format", "--check", "--help"] {
             assert!(usage.contains(needle), "usage text is missing {needle}");
         }
+    }
+
+    // --- ffmpeg child cleanup (security review NRA-6987, non-blocking) -------
+
+    #[test]
+    fn reap_child_kills_and_reaps_a_running_child() {
+        // On error paths the ffmpeg child must not be left running (orphan
+        // outliving the sidecar) or unreaped (zombie). reap_child kills AND
+        // waits, so afterwards the PID is gone. Linux-only assertion (/proc);
+        // both the CI runner and the build image are Linux.
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("could not spawn sleep for the reap test");
+        let pid = child.id();
+        assert!(
+            std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "sleep must be running before reap (pid {pid})"
+        );
+        reap_child(&mut child);
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "reap_child must kill the child so its PID is gone (pid {pid})"
+        );
     }
 
     // --- JSON output ---------------------------------------------------------
