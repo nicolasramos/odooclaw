@@ -207,3 +207,54 @@ jobs:
 
       - name: Installer test harness
         run: bash scripts/tests/test_installers.sh
+
+  # NRA-6983: the Rust STT sidecar (odooclaw/cmd/tinyasr) links statically
+  # against libtinyasr.a built from a pinned upstream commit. Rust >= 1.89 is
+  # required (tinyasr uses AVX-512 target features, stabilized in 1.89), so the
+  # build runs inside the rust:1.99.1 container — the same image the Dockerfile
+  # uses. The test build flips panic=abort (upstream release profile) to
+  # panic=unwind so panics inside the linked static library surface as clean
+  # test failures instead of SIGABRT; the shipped binary keeps the default
+  # profile, and this job compiles that configuration too.
+  tinyasr-sidecar:
+    name: tinyasr sidecar (rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build libtinyasr.a and run sidecar tests
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src/odooclaw/cmd/tinyasr \
+            rust:1.99.1-slim-bookworm bash -c '
+              set -euo pipefail
+              apt-get update -qq >/dev/null
+              apt-get install -y -qq git ca-certificates >/dev/null
+              export CARGO_HOME=/tmp/cargo-home
+              # Pinned upstream tinyasr; sparse checkout skips the ~1.3GB models/ dir.
+              rm -rf /tmp/tinyasr
+              git clone --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr /tmp/tinyasr
+              cd /tmp/tinyasr
+              git sparse-checkout set src
+              git fetch --depth 1 origin 82df8aaa266baacd80f54f80459028dd24e55b31
+              git checkout -q FETCH_HEAD
+              # Test build: panic=unwind for clean test failures.
+              cargo build --release --features std,c-api \
+                --config "profile.release.panic=\"unwind\"" \
+                --target-dir /tmp/tinyasr-test
+              # Ship configuration: default profile (panic=abort), as the Dockerfile.
+              # Both tinyasr builds run here (inside the upstream checkout); the
+              # sidecar package does not carry the std/c-api features.
+              cargo build --release --features std,c-api --target-dir /tmp/tinyasr-ship
+              # Run the SIDECAR tests and build (cwd must be cmd/tinyasr, not
+              # the upstream checkout): 26 unit tests over args parsing,
+              # models-dir resolution, JSON assembly and FFI helpers.
+              cd /src/odooclaw/cmd/tinyasr
+              TINYASR_LIB_DIR=/tmp/tinyasr-test/release cargo test --release
+              TINYASR_LIB_DIR=/tmp/tinyasr-ship/release cargo build --release
+              # Smoke: an invalid --format must be rejected with a non-zero exit.
+              if ./target/release/odooclaw-tinyasr --format xml input.wav 2>/dev/null; then
+                echo "::error::expected non-zero exit for an invalid --format"
+                exit 1
+              fi
+            '
